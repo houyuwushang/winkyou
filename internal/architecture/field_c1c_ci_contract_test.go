@@ -6,7 +6,37 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
+
+const ciFieldCheckout = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262" // v4.4.0
+
+func TestFieldC1cPinnedCheckout(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), ".github", "workflows", "field-c1c.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []ciGoSetupStep
+		}
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"peer-absent", "field-c1c"} {
+		steps := workflow.Jobs[name].Steps
+		if len(steps) == 0 || steps[0].Uses != ciFieldCheckout || steps[0].With["persist-credentials"] != "false" {
+			t.Fatalf("%s must use the reviewed checkout without persisting credentials", name)
+		}
+		for _, step := range steps[1:] {
+			if strings.HasPrefix(step.Uses, "actions/checkout@") {
+				t.Fatalf("extra checkout in %s", name)
+			}
+		}
+	}
+}
 
 func TestFieldC1cRequiredCIBudgetAndAuthority(t *testing.T) {
 	// The baseline preparation/build measurement is CI run 35594822353.
