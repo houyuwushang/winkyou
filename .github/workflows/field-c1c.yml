@@ -8,6 +8,48 @@ permissions:
   contents: read
 
 jobs:
+  peer-absent:
+    name: C1c isolated peer-absent SSH
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        timeout-minutes: 2
+        with:
+          go-version-file: go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+      - name: Build the test-only probe and check its external observer
+        env:
+          PROOF_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$PROOF_RUNNER" = github-hosted
+          test -x /usr/bin/ssh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends iproute2 nftables strace
+          python3 -I -B internal/architecture/testdata/c1c_private_ssh.py --self-test
+          go test -race -count=1 -run '^TestPeerAbsent' ./internal/v2/directconnect/gateb
+          go test -race -tags=natlab -c -o "$RUNNER_TEMP/proof.test" ./internal/v2/directconnect/gateb
+      - name: Verify a single SSH refusal and count all egress
+        timeout-minutes: 2
+        env:
+          PROOF_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/peer-absent.XXXXXXXX")"
+          mkdir -p "$tmp/directconnect/gateb" "$tmp/fieldc1c/testdata"
+          cp internal/v2/fieldc1c/testdata/peer-absent.preview.json "$tmp/fieldc1c/testdata/"
+          install -m 0700 "$RUNNER_TEMP/proof.test" "$tmp/directconnect/gateb/proof.test"
+          cd "$tmp/directconnect/gateb"
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$PROOF_RUNNER" \
+            WINKYOU_C1C_PARENT_NET="$(readlink /proc/self/ns/net)" \
+            unshare --net --pid --fork --mount-proc --kill-child \
+            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/internal/architecture/testdata/c1c_private_ssh.py"
+
   field-c1c:
     name: Field C1c Exact Build (required)
     runs-on: ubuntu-latest
@@ -27,9 +69,10 @@ jobs:
     # expanded isolated matrix step 57s; both jobs <80% of the cap.
     timeout-minutes: 16
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         timeout-minutes: 2
         with:
