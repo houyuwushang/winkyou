@@ -205,13 +205,24 @@ def inspect_draft(raw: bytes) -> dict:
 
 
 def read_preview(stream):
-    return inspect_draft(stream.read(MAX_BYTES + 1))
+    # A short read is not proof of EOF, especially on a nonblocking pipe.
+    raw = bytearray()
+    while len(raw) <= MAX_BYTES:
+        chunk = stream.read(MAX_BYTES + 1 - len(raw))
+        if chunk is None:
+            raise Rejected("input")
+        if not chunk:
+            return inspect_draft(bytes(raw))
+        raw.extend(chunk)
+    raise Rejected("size")
 
 
 def main():
     try:
         if len(sys.argv) != 1:
             raise Rejected("arguments")
+        if sys.stdin is None:
+            raise Rejected("input")
         report = read_preview(sys.stdin.buffer)
         code = 0
     except (Rejected, OSError) as err:

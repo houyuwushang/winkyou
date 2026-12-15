@@ -135,6 +135,30 @@ func testFieldC1cProfile(t *testing.T, profile gateC1bProfile, binary string, pe
 			mutantServer = startFieldC1cHost(t, configs[1])
 			mutantServer.waitFile(t, configs[1].Host.ReadyFile, 5*time.Second)
 		}
+		// Count the exact SSH tuple on the initiator side of the private
+		// topology. RETURN preserves the original filter verdicts.
+		const syn, rst = "WYC1C_SYN", "WYC1C_RST"
+		ns := topology.clientA
+		for _, args := range [][]string{
+			{"-N", syn}, {"-A", syn, "-j", "RETURN"},
+			{"-N", rst}, {"-A", rst, "-j", "RETURN"},
+			{"-A", "OUTPUT", "-o", n2dEndpointInterface, "-p", "tcp", "-s", n2dClientAAddress, "-d", n2dNATBWAN, "--dport", "22", "--syn", "-j", syn},
+			{"-A", "INPUT", "-i", n2dEndpointInterface, "-p", "tcp", "-s", n2dNATBWAN, "-d", n2dClientAAddress, "--sport", "22", "--tcp-flags", "RST,ACK", "RST,ACK", "-j", rst},
+		} {
+			if _, err := runNamespaced(ns, "iptables", nil, append([]string{"-w", "5"}, args...)...); err != nil {
+				t.Fatal("C1c SSH witness installation failed")
+			}
+		}
+		readCounter := func(chain string) uint64 {
+			n, err := n2dChainPackets(ns, chain)
+			if err != nil {
+				t.Fatal("C1c SSH counter unavailable")
+			}
+			return n
+		}
+		if readCounter(syn) != 0 || readCounter(rst) != 0 {
+			t.Fatal("C1c SSH counters not empty")
+		}
 		client := startFieldC1cHost(t, configs[0])
 		deadline := time.Now().Add(55 * time.Second)
 		var terminal fieldC1cTerminal
@@ -186,6 +210,10 @@ func testFieldC1cProfile(t *testing.T, profile gateC1bProfile, binary string, pe
 		released := ownerObserved && owner.Idle
 		counts := requireGateB2PacketCounts(t, topology)
 		witness := terminal.Result.Witness
+		synCount, rstCount := readCounter(syn), readCounter(rst)
+		c := witness.GateB.CarrierWitness
+		t.Logf("C1C_SSH_REFUSAL syn=%d rst_ack=%d exited=%t drained=%t frames_written=%d bytes_written=%d stdin=%d stdout=%d eof=%t",
+			synCount, rstCount, witness.SSH.Exited, witness.SSH.Drained, c.FramesWritten, c.BytesWritten, witness.SSH.StdinBytes, witness.SSH.StdoutBytes, c.EOF)
 		if !rejected {
 			t.Logf("C1C_PEER_ABSENT class=%s stage=%s burned=%t finish_recorded=%t attempt_released=%t ssh_spawned=%t ssh_stderr_bytes=%d carrier_eof=%t carrier_closed=%t udp_total=%d",
 				terminal.Class, terminal.FailureStage, terminal.Result.CredentialBurned, terminal.Result.FinishRecorded, released,
@@ -201,7 +229,7 @@ func testFieldC1cProfile(t *testing.T, profile gateC1bProfile, binary string, pe
 		assertGateC1bNoKernelInterfaceResidue(t, topology)
 		assertGateB2NoResidue(t, topology, observer, left, right)
 		if rejected {
-			if !released || counts.InitiatorTotal+counts.ResponderTotal != 0 {
+			if !released || counts.InitiatorTotal+counts.ResponderTotal != 0 || synCount != 0 || rstCount != 0 {
 				t.Fatal("launcher rejection retained an owner or emitted UDP")
 			}
 			after := fieldC1cJournalKinds(t, journal)
@@ -229,7 +257,7 @@ func testFieldC1cProfile(t *testing.T, profile gateC1bProfile, binary string, pe
 		if terminal.FailureStage != "present" || terminal.Result.CredentialBurned || terminal.Result.FinishRecorded || !released {
 			t.Fatal("C1c peer-absent terminal differs from the discovered no-burn/no-UDP outcome")
 		}
-		if !witness.SSH.Spawned || witness.SSH.StderrBytes == 0 || !witness.GateB.CarrierWitness.EOF || !witness.GateB.CarrierWitness.Closed {
+		if !fieldC1cRefusal(witness, synCount, rstCount) {
 			t.Fatal("C1c peer-absent SSH/carrier witness differs")
 		}
 		after := fieldC1cJournalKinds(t, journal)

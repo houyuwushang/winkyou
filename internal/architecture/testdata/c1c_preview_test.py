@@ -19,7 +19,31 @@ RAW = SAMPLE.read_bytes()
 DRAFT = json.loads(RAW)
 SPEC = importlib.util.spec_from_file_location("preview", SCRIPT)
 preview = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(preview)
+
+
+def check_dependencies(source):
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname or alias.name not in {"hashlib", "json", "re", "sys"}:
+                    raise ValueError("unsupported import")
+        if isinstance(node, ast.ImportFrom):
+            if (node.level or node.module != "typing" or len(node.names) != 1
+                    or node.names[0].name != "NamedTuple" or node.names[0].asname):
+                raise ValueError("unsupported from import")
+        if isinstance(node, ast.Name) and node.id in {"open", "exec", "eval", "compile", "__import__"}:
+            raise ValueError("unsupported builtin")
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "sys":
+            if node.attr not in {"stdin", "stdout", "argv", "exit"}:
+                raise ValueError("unsupported sys access")
+
+
+check_dependencies(SCRIPT.read_bytes())
+try:
+    SPEC.loader.exec_module(preview)
+except SystemExit:
+    raise RuntimeError("preview exited during import") from None
 
 
 def encode(value):
@@ -80,6 +104,29 @@ class PreviewTest(unittest.TestCase):
         self.assertNotEqual(first["draft_sha256"], second["draft_sha256"])
         self.assertEqual(second["draft_sha256"], hashlib.sha256(alternate).hexdigest())
         self.assertEqual(preview.inspect_draft(RAW), first)
+
+    def test_confirm_eof_after_short_reads(self):
+        class Chunks:
+            def __init__(self, *parts):
+                self.parts = iter(parts)
+
+            def read(self, size):
+                return next(self.parts)
+
+        self.assertEqual(preview.read_preview(Chunks(RAW[:1], RAW[1:], b"")), preview.inspect_draft(RAW))
+        for tail, reason in ((b"{}", "json"), (None, "input"),
+                             (b" " * (preview.MAX_BYTES + 1 - len(RAW)), "size")):
+            with self.assertRaisesRegex(preview.Rejected, "^" + reason + "$"):
+                preview.read_preview(Chunks(RAW, tail, b""))
+
+    def test_missing_stdin(self):
+        # Simulate an interpreter started with descriptor zero closed.
+        driver = ("import runpy, sys; sys.stdin = None; sys.argv = [sys.argv[1]]; "
+                  "runpy.run_path(sys.argv[0], run_name='__main__')")
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", driver, str(SCRIPT)],
+                                capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stderr), (65, b""))
+        self.assertEqual(json.loads(result.stdout), {"authorization": "none", "result": "rejected", "class": "input"})
 
     def test_result_mutation_cannot_change_the_next_policy(self):
         # A report is a disposable projection, even for in-process consumers.
@@ -193,19 +240,15 @@ class PreviewTest(unittest.TestCase):
         self.reject(changed("limits.confidential-sentinel", 0), "limits")
 
     def test_script_has_no_field_or_system_dependencies(self):
-        tree = ast.parse(SCRIPT.read_bytes())
-        permitted = {"hashlib", "json", "re", "sys", "typing"}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.assertIn(alias.name, permitted)
-            if isinstance(node, ast.ImportFrom):
-                self.assertIn(node.module, permitted)
-            if isinstance(node, ast.Name):
-                self.assertNotIn(node.id, {"open", "exec", "eval", "compile", "__import__"})
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "sys":
-                self.assertIn(node.attr, {"stdin", "stdout", "argv", "exit"})
+        check_dependencies(SCRIPT.read_bytes())
+        for source in ("import sys as s", "from sys import executable", "from .typing import NamedTuple",
+                       "from typing import NamedTuple as NT", "sys.executable", "open('example')"):
+            with self.assertRaises(ValueError):
+                check_dependencies(source)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    if not result.wasSuccessful() or result.skipped or not result.testsRun:
+        sys.exit(1)
+    print("C1C_PREVIEW_TESTS_COMPLETED")
