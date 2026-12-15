@@ -13,8 +13,12 @@ const ciUploadArtifact = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f47
 
 // Use the same reviewed commits in release jobs and the timing composite.
 func ciCheckoutAllowed(step ciGoSetupStep) bool {
-	repo, _, _ := strings.Cut(strings.TrimSpace(step.Uses), "@")
-	switch strings.ToLower(strings.TrimSuffix(repo, "/")) {
+	// Identify the repository before checking the exact reference. A
+	// subpath (even "/.") must not bypass the pin or the credential rule.
+	path, _, _ := strings.Cut(strings.TrimSpace(step.Uses), "@")
+	owner, rest, _ := strings.Cut(path, "/")
+	repo, _, _ := strings.Cut(rest, "/")
+	switch strings.ToLower(owner + "/" + repo) {
 	case "actions/checkout":
 		return step.Uses == ciFieldCheckout && step.With["persist-credentials"] == "false"
 	case "actions/upload-artifact":
@@ -86,6 +90,8 @@ func TestCICheckoutPolicyMutations(t *testing.T) {
 	}
 	for _, ref := range []string{
 		"actions/checkout@v4", strings.ToUpper("actions/checkout") + "@main", "actions/checkout",
+		"actions/checkout/." + "@v4", "actions/checkout/subdir" + "@main", "Actions/CheckOut//" + "@v4",
+		"actions/upload-artifact/." + "@v4", "actions/upload-artifact/other" + "@main",
 		ciFieldCheckout[:len(ciFieldCheckout)-1], ciFieldCheckout + "0", strings.Replace(ciFieldCheckout, "3d3c", "3d3d", 1),
 		"actions/upload-artifact@v4", ciUploadArtifact + "0", ciUploadArtifact[:len(ciUploadArtifact)-1],
 	} {
