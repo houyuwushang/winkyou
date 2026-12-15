@@ -52,7 +52,7 @@ func newProofBooks(t *testing.T, registry proofRegistry) proofBooks {
 	t.Helper()
 	root := t.TempDir()
 	b := proofBooks{manager: filepath.Join(root, "manager"), lab: filepath.Join(root, "lab"), witness: filepath.Join(root, "witness"), registry: registry}
-	for _, dir := range []string{b.manager, b.lab, b.witness} {
+	for _, dir := range []string{b.manager, b.lab, b.witness, filepath.Join(root, "coverage")} {
 		proofRequire(t, os.Mkdir(dir, 0700))
 	}
 	proofRequire(t, writeProofSlot(filepath.Join(b.witness, "enrollment.json"), b.enrollment()))

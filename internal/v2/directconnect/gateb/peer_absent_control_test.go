@@ -42,7 +42,7 @@ type proofSession struct {
 }
 
 func (s *proofSession) record(next string, in any) error {
-	tip, err := s.books.claim(proofEvent{s.tip, s.nonce, s.attempt, next, proofHash(proofJSON(in))})
+	tip, err := s.books.claim(proofEvent{s.tip, s.nonce, s.attempt, next, proofHash(proofJSON(in)), s.last})
 	if err != nil {
 		if s.first == nil {
 			s.first = err
@@ -275,5 +275,6 @@ func (s *proofSession) cleanup(v proofView, at proofClock, seal proofSeal, after
 	if err := s.trust.verify(proofCleanup, seal, s.cleanupBody(at, after)); err != nil {
 		return err
 	}
+	s.last = v.Clock
 	return s.record("cleaned", after)
 }

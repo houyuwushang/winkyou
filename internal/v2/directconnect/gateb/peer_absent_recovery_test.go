@@ -29,11 +29,12 @@ type proofLoss struct {
 type proofRelease struct {
 	Policy                                                                           proofPolicy
 	Nonce, Attempt, History, FirstStop, Previous, Current, Identity, After, SignedAt string
+	Elapsed                                                                          time.Duration
 }
 
 const proofReleaseDomain = proofDomain + "/confirm-recovered-cleanup"
 
-func inspectLostProof(b proofBooks, x proofLoss, signed time.Time) (proofRelease, error) {
+func inspectLostProof(b proofBooks, x proofLoss, signed proofClock) (proofRelease, error) {
 	h, err := b.history()
 	if err != nil {
 		return proofRelease{}, errProofHistory
@@ -49,8 +50,10 @@ func inspectLostProof(b proofBooks, x proofLoss, signed time.Time) (proofRelease
 		!a.Cancelled || !a.Teardown || !a.Empty || !a.BaselineEqual {
 		return proofRelease{}, errProofEvidence
 	}
-	if !v.Clock.validAfter(v.Before.At) || signed.Before(v.Before.At.UTC) || signed.After(v.Clock.UTC) ||
-		signed.Nanosecond() != 0 || v.Clock.UTC.Sub(signed) > proofFresh {
+	// Both clocks must cover the last durable observation, even if an
+	// interrupted release already appended the first stop.
+	if !signed.validAfter(v.Before.At) || !signed.validAfter(h.last.Clock) || !v.Clock.validAfter(signed) ||
+		signed.UTC.Nanosecond() != 0 || v.Clock.ageSince(signed) > proofFresh {
 		return proofRelease{}, errProofWindow
 	}
 	// Unknown ownership (including an interrupted setup) stays quarantined.
@@ -73,13 +76,13 @@ func inspectLostProof(b proofBooks, x proofLoss, signed time.Time) (proofRelease
 	if h.last.Step == "stopped" {
 		stop = h.last.InputHash
 	}
-	return proofRelease{b.registry.Policy, h.last.Nonce, h.last.Attempt, h.tip, stop, v.Controller, x.Current, identity, proofHash(proofJSON(a)), proofStamp(signed)}, nil
+	return proofRelease{b.registry.Policy, h.last.Nonce, h.last.Attempt, h.tip, stop, v.Controller, x.Current, identity, proofHash(proofJSON(a)), proofStamp(signed.UTC), signed.Elapsed}, nil
 }
 
 // Only an explicit signature over the freshly re-read state can record that
 // external cleanup was verified. A race or a torn append keeps the original
 // record. Neither function reopens an attempt or upgrades it to "closed".
-func confirmLostProof(b proofBooks, x proofLoss, signed time.Time, seal proofSeal) error {
+func confirmLostProof(b proofBooks, x proofLoss, signed proofClock, seal proofSeal) error {
 	body, err := inspectLostProof(b, x, signed)
 	if err != nil {
 		return err
@@ -93,11 +96,11 @@ func confirmLostProof(b proofBooks, x proofLoss, signed time.Time, seal proofSea
 	}
 	tip := h.tip
 	if h.last.Step != "stopped" {
-		tip, err = b.claim(proofEvent{tip, body.Nonce, body.Attempt, "stopped", body.FirstStop})
+		tip, err = b.claim(proofEvent{tip, body.Nonce, body.Attempt, "stopped", body.FirstStop, x.View.Clock})
 		if err != nil {
 			return err
 		}
 	}
-	_, err = b.claim(proofEvent{tip, body.Nonce, body.Attempt, "cleaned", proofHash(proofJSON(seal))})
+	_, err = b.claim(proofEvent{tip, body.Nonce, body.Attempt, "cleaned", proofHash(proofJSON(seal)), x.View.Clock})
 	return err
 }

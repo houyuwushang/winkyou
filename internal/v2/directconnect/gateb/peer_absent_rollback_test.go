@@ -79,7 +79,7 @@ func TestPeerAbsentCheckpointFaults(t *testing.T) {
 				proofRequire(t, writeProofSlot(proofSlot(b.witness, 1), slot))
 			case "same_length_rewrite":
 				b.manager, b.lab = t.TempDir(), t.TempDir()
-				event := proofEvent{"", proofRandomID(t), "", "prepared", proofHash(nil)}
+				event := proofEvent{"", proofRandomID(t), "", "prepared", proofHash(nil), f.view.Clock}
 				record := proofJSON(proofEntry{event, proofHash(proofJSON(event))})
 				for _, root := range []string{b.manager, b.lab} {
 					proofRequire(t, writeProofSlot(proofSlot(root, 0), record))

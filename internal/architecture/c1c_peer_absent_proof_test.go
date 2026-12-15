@@ -107,7 +107,7 @@ func checkPeerAbsentSource(name string, src []byte) error {
 		if name == proofRecoveryFile {
 			switch path {
 			case "proofHash", "proofJSON", "b.history", "h.idle", "proofID", "proofClear", "v.Clock.validAfter",
-				"signed.Before", "signed.After", "signed.Nanosecond", "v.Clock.UTC.Sub", "len", "proofReadyIdentity", "proofStamp":
+				"signed.validAfter", "signed.UTC.Nanosecond", "v.Clock.ageSince", "len", "proofReadyIdentity", "proofStamp":
 			case "inspectLostProof", "b.registry.verify", "b.claim":
 				if function != "confirmLostProof" {
 					err = fmt.Errorf("recovery write or confirmation outside release")

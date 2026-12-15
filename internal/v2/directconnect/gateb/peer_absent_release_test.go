@@ -17,7 +17,7 @@ func lostAtFrame(t *testing.T) (*proofFixture, proofProcessInput) {
 	proofCheckRestart(t, f.books, in, "probe", 7)
 	checkProofOwner(t, dir, trip)
 	in.Operation, in.Step, in.Point = "release", "", ""
-	at := in.Loss.View.Clock.UTC
+	at := in.Loss.View.Clock
 	body, err := inspectLostProof(f.books, in.Loss, at)
 	proofRequire(t, err)
 	in.Receipt = f.sign(proofReleaseDomain, body)
@@ -27,7 +27,7 @@ func lostAtFrame(t *testing.T) (*proofFixture, proofProcessInput) {
 func TestPeerAbsentRecoveryScope(t *testing.T) {
 	f, in := lostAtFrame(t)
 	b := f.books
-	at := in.Loss.View.Clock.UTC
+	at := in.Loss.View.Clock
 	saved := proofDiskDigest(t, b)
 	body, err := inspectLostProof(b, in.Loss, at)
 	proofRequire(t, err)
@@ -98,10 +98,10 @@ func TestPeerAbsentRecoveryScope(t *testing.T) {
 				v.Clock.Elapsed = -1
 				want = errProofWindow
 			case "future":
-				when = at.Add(time.Second)
+				when.UTC = at.UTC.Add(time.Second)
 				want = errProofWindow
 			case "stale":
-				v.Clock.UTC = at.Add(proofFresh + time.Second)
+				v.Clock.UTC = at.UTC.Add(proofFresh + time.Second)
 				want = errProofWindow
 			case "wrong_key":
 				seal = newProof(t).sign(proofReleaseDomain, body)
@@ -146,7 +146,7 @@ func TestPeerAbsentRecoveryScope(t *testing.T) {
 	// A receipt is neither a preparation ticket nor an issuance ticket.
 	proofReject(t, b.registry.verify(proofPrepare, in.Receipt, body), errProofSignature)
 	proofReject(t, b.registry.verify(proofIssue, in.Receipt, body), errProofSignature)
-	if requireProofChild(t, b, in, false, 0) != "RELEASE cleaned\nPASS\n" {
+	if requireProofChild(t, b, in, false, 0) != "RELEASE cleaned\n" {
 		t.Fatal("missing release")
 	}
 	proofCheckRestart(t, b, in, "cleaned", 9)
@@ -165,13 +165,39 @@ func TestPeerAbsentRecoveryScope(t *testing.T) {
 	proofReject(t, err, errProofBinding)
 }
 
+func TestPeerAbsentRecoveryClockFloor(t *testing.T) {
+	f := newProof(t)
+	f.issue(t)
+	start := f.view.Clock
+	f.advance(time.Minute)
+	proofRequire(t, f.session.ready(f.view, f.view.Owner))
+	x := proofLoss{Current: proofRandomID(t), Gone: true, View: f.view, After: f.after()}
+	at := x.View.Clock
+	body, err := inspectLostProof(f.books, x, at)
+	proofRequire(t, err)
+	seal := f.sign(proofReleaseDomain, body)
+	saved := proofDiskDigest(t, f.books)
+	for _, back := range []proofClock{start, {UTC: at.UTC, Elapsed: start.Elapsed}, {UTC: start.UTC, Elapsed: at.Elapsed}} {
+		x.View.Clock = back
+		_, err = inspectLostProof(f.books, x, back)
+		proofReject(t, err, errProofWindow)
+	}
+	x.View.Clock = at
+	x.View.Clock.Elapsed += proofFresh + time.Second
+	proofReject(t, confirmLostProof(f.books, x, at, seal), errProofWindow)
+	proofReject(t, confirmLostProof(f.books, x, x.View.Clock, seal), errProofBinding)
+	if proofDiskDigest(t, f.books) != saved {
+		t.Fatal("clock rejection changed history")
+	}
+}
+
 func TestPeerAbsentRecoveryRetainsFailure(t *testing.T) {
 	f := newProof(t)
 	f.ready(t)
 	proofReject(t, f.session.stop(errProofPresent), errProofPresent)
 	original := proofHash(proofJSON(errProofPresent.Error()))
 	x := proofLoss{Current: proofRandomID(t), Gone: true, View: f.view, After: f.after()}
-	at := x.View.Clock.UTC
+	at := x.View.Clock
 	body, err := inspectLostProof(f.books, x, at)
 	proofRequire(t, err)
 	if body.FirstStop != original {
@@ -186,14 +212,16 @@ func TestPeerAbsentRecoveryRetainsFailure(t *testing.T) {
 }
 
 func TestPeerAbsentInterruptedRelease(t *testing.T) {
-	for _, step := range []string{"stopped", "cleaned"} {
+	for index, step := range []string{"stopped", "cleaned"} {
 		for _, point := range []string{"before", "witness", "manager", "lab", "verified"} {
 			t.Run(step+"_"+point, func(t *testing.T) {
 				f, in := lostAtFrame(t)
 				b := f.books
+				ref := proofReference(t, in)
 				in.Step, in.Point = step, point
 				requireProofChild(t, b, in, true, 0)
-				at := in.Loss.View.Clock.UTC
+				proofCheckSlots(t, b, ref, 7+index, point)
+				at := in.Loss.View.Clock
 				if point == "witness" || point == "manager" {
 					proofCheckRestart(t, b, in, "ambiguous", -1)
 					proofReject(t, confirmLostProof(b, in.Loss, at, in.Receipt), errProofHistory)

@@ -27,6 +27,7 @@ type proofProcessInput struct {
 	Operation, Step, Point string
 	Loss                   proofLoss
 	Receipt                proofSeal
+	Contender              int
 }
 
 func proofProcessPlan(t *testing.T, f *proofFixture) proofProcessInput {
@@ -40,9 +41,9 @@ func proofProcessPlan(t *testing.T, f *proofFixture) proofProcessInput {
 	prepared := proofHash(proofJSON(in.A))
 	c, err := proofDerive(prepared, v.Manifest, v.Inodes)
 	proofRequire(t, err)
-	first := proofHash(proofJSON(proofEvent{"", f.nonce, "", "prepared", prepared}))
+	first := proofHash(proofJSON(proofEvent{"", f.nonce, "", "prepared", prepared, v.Clock}))
 	ch := proofHash(proofJSON(c))
-	second := proofHash(proofJSON(proofEvent{first, f.nonce, f.attempt, "paired", ch}))
+	second := proofHash(proofJSON(proofEvent{first, f.nonce, f.attempt, "paired", ch, v.Clock}))
 	verified := proofVerification{prepared, ch, second, v.Readings, 1, 1}
 	in.B = f.sign(proofIssue, proofIssueBody(v.Trust.Policy, f.nonce, c, verified, v.Clock.UTC))
 	v.Owner = proofOwner{proofEnvelope(in.A, c, verified, in.B), v.Trust.Policy.Router, 32, 300, v.Outer}
@@ -62,7 +63,7 @@ var proofFrameTrace, proofExitAtFrame bool
 
 func proofWriteWitness() {
 	if proofFrameTrace {
-		fmt.Println(proofFrameMarker)
+		fmt.Fprintln(os.Stderr, proofFrameMarker)
 		if proofExitAtFrame {
 			os.Exit(proofCrashExit)
 		}
@@ -84,7 +85,7 @@ func TestPeerAbsentProcessHelper(t *testing.T) {
 	proofRequire(t, err)
 	var registry proofRegistry
 	if json.Unmarshal(registered, &registry) != nil || !bytes.Equal(registered, proofJSON(registry)) || registry != v.Trust {
-		fmt.Println("REGISTRY denied")
+		fmt.Fprintln(os.Stderr, "REGISTRY denied")
 		return
 	}
 	b := proofBooks{manager: "manager", lab: "lab", witness: "witness", registry: registry, crashStep: in.Step, crashPoint: in.Point}
@@ -95,32 +96,37 @@ func TestPeerAbsentProcessHelper(t *testing.T) {
 		h, err := b.history()
 		if err != nil {
 			proofReject(t, err, errProofHistory)
-			fmt.Println("STATE ambiguous")
+			fmt.Fprintln(os.Stderr, "STATE ambiguous")
 		} else {
-			fmt.Printf("STATE %d %s\n", h.next, h.last.Step)
+			fmt.Fprintf(os.Stderr, "STATE %d %s\n", h.next, h.last.Step)
 		}
 		return
 	case "replay":
 		_, err = beginProof(b, v, in.Draft, in.Nonce, v.Clock.UTC, in.A)
 		proofReject(t, err, errProofHistory)
-		fmt.Println("REPLAY denied")
+		fmt.Fprintln(os.Stderr, "REPLAY denied")
 		return
 	case "release":
-		proofRequire(t, confirmLostProof(b, in.Loss, in.Loss.View.Clock.UTC, in.Receipt))
-		fmt.Println("RELEASE cleaned")
+		proofRequire(t, confirmLostProof(b, in.Loss, in.Loss.View.Clock, in.Receipt))
+		fmt.Fprintln(os.Stderr, "RELEASE cleaned")
 		return
-	case "run", "compete":
+	case "compete":
+		if in.Contender < 1 || in.Contender > proofContenders {
+			t.Fatal("missing contender identity")
+		}
+		b.contender = in.Contender
+	case "run":
 	default:
 		t.Fatal("unknown child case")
 	}
 	s, err := beginProof(b, v, in.Draft, in.Nonce, v.Clock.UTC, in.A)
 	if in.Operation == "compete" {
 		if errors.Is(err, errProofHistory) {
-			fmt.Println("CLAIM denied")
+			fmt.Fprintln(os.Stderr, "CLAIM denied")
 			return
 		}
 		proofRequire(t, err)
-		fmt.Println("CLAIM won")
+		fmt.Fprintln(os.Stderr, "CLAIM won")
 		return
 	}
 	proofRequire(t, err)
@@ -140,7 +146,7 @@ func TestPeerAbsentProcessHelper(t *testing.T) {
 		t.Fatal("missing bounded memory observation")
 	}
 	proofRequire(t, s.finish(in.Loss.After))
-	fmt.Println("RESULT closed")
+	fmt.Fprintln(os.Stderr, "RESULT closed")
 }
 
 type proofChildResult struct {
@@ -157,10 +163,14 @@ func runProofChild(ctx context.Context, root string, in proofProcessInput) proof
 	}
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPeerAbsentProcessHelper$", "-test.count=1", "-test.timeout=20s")
 	cmd.Dir = root
-	cmd.Env = []string{proofSubprocess + "=1", "GORACE=halt_on_error=1 atexit_sleep_ms=0"}
+	cmd.Env = []string{proofSubprocess + "=1", "GORACE=halt_on_error=1 atexit_sleep_ms=0", "GOCOVERDIR=coverage"}
 	cmd.Stdin = bytes.NewReader(proofJSON(in))
-	output, err := cmd.CombinedOutput()
-	return proofChildResult{string(output), err}
+	// Go writes PASS and coverage statistics to stdout. Only stderr
+	// carries the exact helper protocol, including unexpected diagnostics.
+	var protocol bytes.Buffer
+	cmd.Stderr = &protocol
+	err = cmd.Run()
+	return proofChildResult{protocol.String(), err}
 }
 
 func requireProofChild(t *testing.T, b proofBooks, in proofProcessInput, crash bool, frames int) string {

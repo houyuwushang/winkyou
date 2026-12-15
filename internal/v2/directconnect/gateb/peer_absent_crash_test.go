@@ -67,7 +67,7 @@ func proofCheckRestart(t *testing.T, b proofBooks, in proofProcessInput, step st
 	if n < 0 {
 		want = "STATE ambiguous\n"
 	}
-	if got != want+"PASS\n" {
+	if got != want {
 		t.Fatalf("restart did not report expected state %s", step)
 	}
 	if saved != proofDiskDigest(t, b) {
@@ -75,7 +75,7 @@ func proofCheckRestart(t *testing.T, b proofBooks, in proofProcessInput, step st
 	}
 	if n != 0 {
 		in.Operation = "replay"
-		if requireProofChild(t, b, in, false, 0) != "REPLAY denied\nPASS\n" || saved != proofDiskDigest(t, b) {
+		if requireProofChild(t, b, in, false, 0) != "REPLAY denied\n" || saved != proofDiskDigest(t, b) {
 			t.Fatal("replay accepted or changed evidence")
 		}
 	}
@@ -87,7 +87,7 @@ func TestPeerAbsentProcessRegistration(t *testing.T) {
 	in := proofProcessPlan(t, other)
 	in.Operation = "compete"
 	saved := proofDiskDigest(t, f.books)
-	if requireProofChild(t, f.books, in, false, 0) != "REGISTRY denied\nPASS\n" || saved != proofDiskDigest(t, f.books) {
+	if requireProofChild(t, f.books, in, false, 0) != "REGISTRY denied\n" || saved != proofDiskDigest(t, f.books) {
 		t.Fatal("child accepted a self-registered signer or modified history")
 	}
 }
@@ -96,7 +96,7 @@ func TestPeerAbsentProcessRollback(t *testing.T) {
 	f := newProof(t)
 	in := proofProcessPlan(t, f)
 	dir, trip := proofCrashScratch(t, f.books)
-	if requireProofChild(t, f.books, in, false, 1) != proofFrameMarker+"\nRESULT closed\nPASS\n" {
+	if requireProofChild(t, f.books, in, false, 1) != proofFrameMarker+"\nRESULT closed\n" {
 		t.Fatal("missing closed control")
 	}
 	checkProofOwner(t, dir, trip)
@@ -111,7 +111,71 @@ func TestPeerAbsentProcessRollback(t *testing.T) {
 	proofCheckRestart(t, restored, in, "ambiguous", -1)
 }
 
+// Run the identical fixture once in separate scratch space without the
+// selected fault. Its complete records are the expected bytes for each
+// interrupted write, including the witness when neither book exists yet.
+func proofReference(t *testing.T, in proofProcessInput) proofBooks {
+	t.Helper()
+	b := newProofBooks(t, in.Initial.Trust)
+	dir, trip := proofCrashScratch(t, b)
+	if in.Operation == "release" {
+		probe := in
+		probe.Operation, probe.Step, probe.Point = "run", "probe", "write"
+		requireProofChild(t, b, probe, true, 1)
+		requireProofChild(t, b, in, false, 0)
+	} else {
+		requireProofChild(t, b, in, false, 1)
+	}
+	checkProofOwner(t, dir, trip)
+	h, err := b.history()
+	proofRequire(t, err)
+	if h.next != 9 || !h.idle() {
+		t.Fatal("incomplete control history")
+	}
+	return b
+}
+
+func proofCheckSlots(t *testing.T, b, ref proofBooks, index int, point string) {
+	t.Helper()
+	// How many slots at this index should exist at the instant of exit?
+	count, ok := map[string]int{"before": 0, "witness": 1, "manager": 2, "lab": 3,
+		"torn-witness": 1, "torn-manager": 2, "torn-lab": 3, "verified": 3, "write": 3}[point]
+	if !ok {
+		t.Fatal("unknown crash point")
+	}
+	for i, pair := range [][2]string{{b.witness, ref.witness}, {b.manager, ref.manager}, {b.lab, ref.lab}} {
+		want := index
+		if i < count {
+			want++
+		}
+		entries, err := os.ReadDir(pair[0])
+		proofRequire(t, err)
+		got := len(entries)
+		if i == 0 {
+			got-- // enrollment.json
+		}
+		if got != want {
+			t.Fatalf("write order at %s root=%d slots=%d want=%d", point, i, got, want)
+		}
+		for n := range want {
+			actual, err := readProofSlot(proofSlot(pair[0], n))
+			proofRequire(t, err)
+			expected, err := readProofSlot(proofSlot(pair[1], n))
+			proofRequire(t, err)
+			if n == index && point == "torn-"+[3]string{"witness", "manager", "lab"}[i] {
+				expected = []byte("{")
+			}
+			if !bytes.Equal(actual, expected) {
+				t.Fatalf("unexpected contents at %s root=%d index=%d", point, i, n)
+			}
+		}
+	}
+}
+
 func TestPeerAbsentCrashMatrix(t *testing.T) {
+	f := newProof(t)
+	plan := proofProcessPlan(t, f)
+	ref := proofReference(t, plan)
 	steps := []string{"prepared", "paired", "issued", "ledger-i", "ledger-r", "ready", "probe", "matched", "closed"}
 	for index, step := range steps {
 		points := []string{"before", "witness", "manager", "lab", "verified"}
@@ -120,9 +184,8 @@ func TestPeerAbsentCrashMatrix(t *testing.T) {
 		}
 		for _, point := range points {
 			t.Run(step+"_"+point, func(t *testing.T) {
-				f := newProof(t)
-				b := f.books
-				in := proofProcessPlan(t, f)
+				b := newProofBooks(t, plan.Initial.Trust)
+				in := plan
 				in.Step, in.Point = step, point
 				dir, trip := proofCrashScratch(t, b)
 				frames := 0
@@ -130,6 +193,7 @@ func TestPeerAbsentCrashMatrix(t *testing.T) {
 					frames = 1
 				}
 				requireProofChild(t, b, in, true, frames)
+				proofCheckSlots(t, b, ref, index, point)
 				in.Loss.Gone = true
 				n, last := index+1, step
 				switch point {
@@ -138,20 +202,12 @@ func TestPeerAbsentCrashMatrix(t *testing.T) {
 					if n != 0 {
 						last = steps[n-1]
 					}
-				case "witness", "manager":
-					n, last = -1, "ambiguous"
-				case "torn-witness", "torn-manager", "torn-lab":
-					root := map[string]string{"torn-witness": b.witness, "torn-manager": b.manager, "torn-lab": b.lab}[point]
-					raw, err := os.ReadFile(proofSlot(root, index))
-					proofRequire(t, err)
-					if string(raw) != "{" {
-						t.Fatal("missing partial write")
-					}
+				case "witness", "manager", "torn-witness", "torn-manager", "torn-lab":
 					n, last = -1, "ambiguous"
 				}
 				proofCheckRestart(t, b, in, last, n)
 				checkProofOwner(t, dir, trip)
-				_, err := inspectLostProof(b, in.Loss, in.Loss.View.Clock.UTC)
+				_, err := inspectLostProof(b, in.Loss, in.Loss.View.Clock)
 				switch {
 				case n < 0:
 					proofReject(t, err, errProofHistory)
@@ -162,7 +218,11 @@ func TestPeerAbsentCrashMatrix(t *testing.T) {
 				default:
 					proofRequire(t, err)
 				}
-				t.Logf("CRASH step=%s point=%s state=%q frames=%d replay_frames=0 books_unchanged=true owner_reacquired=true", step, point, last, frames)
+				replay := "0"
+				if n == 0 {
+					replay = "not_attempted"
+				}
+				t.Logf("CRASH step=%s point=%s state=%q frames=%d replay_frames=%s books_unchanged=true owner_reacquired=true", step, point, last, frames, replay)
 			})
 		}
 	}
@@ -172,18 +232,20 @@ func TestPeerAbsentProcessCompetition(t *testing.T) {
 	f := newProof(t)
 	in := proofProcessPlan(t, f)
 	in.Operation = "compete"
-	const workers = 4
+	const workers = proofContenders
+	root := filepath.Dir(f.books.manager)
+	dir := filepath.Join(root, "contest")
+	proofRequire(t, os.Mkdir(dir, 0700))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	start := make(chan struct{})
 	results := make(chan proofChildResult, workers)
-	for range workers {
+	for i := range workers {
+		plan := in
+		plan.Contender = i + 1
 		go func() {
-			<-start
-			results <- runProofChild(ctx, filepath.Dir(f.books.manager), in)
+			results <- runProofChild(ctx, root, plan)
 		}()
 	}
-	close(start)
 	won, denied := 0, 0
 	for range workers {
 		r := <-results
@@ -192,12 +254,21 @@ func TestPeerAbsentProcessCompetition(t *testing.T) {
 			continue
 		}
 		switch r.output {
-		case "CLAIM won\nPASS\n":
+		case "CLAIM won\n":
 			won++
-		case "CLAIM denied\nPASS\n":
+		case "CLAIM denied\n":
 			denied++
 		default:
 			t.Error("unexpected claim output")
+		}
+	}
+	h, err := f.books.history()
+	proofRequire(t, err)
+	for i := range workers {
+		raw, err := readProofSlot(proofSlot(dir, i+1))
+		proofRequire(t, err)
+		if string(raw) != h.tip {
+			t.Fatal("contenders did not reserve the same initial slot")
 		}
 	}
 	if won != 1 || denied != workers-1 {

@@ -36,10 +36,12 @@ func checkProofProcess(positions *token.FileSet, file *ast.File, src []byte) err
 	}`,
 		`cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPeerAbsentProcessHelper$", "-test.count=1", "-test.timeout=20s")`,
 		"cmd.Dir = root",
-		`cmd.Env = []string{proofSubprocess + "=1", "GORACE=halt_on_error=1 atexit_sleep_ms=0"}`,
+		`cmd.Env = []string{proofSubprocess + "=1", "GORACE=halt_on_error=1 atexit_sleep_ms=0", "GOCOVERDIR=coverage"}`,
 		"cmd.Stdin = bytes.NewReader(proofJSON(in))",
-		"output, err := cmd.CombinedOutput()",
-		"return proofChildResult{string(output), err}",
+		"var protocol bytes.Buffer",
+		"cmd.Stderr = &protocol",
+		"err = cmd.Run()",
+		"return proofChildResult{protocol.String(), err}",
 	}
 	if len(launch.Body.List) != len(want) {
 		return fmt.Errorf("unexpected subprocess setup")
@@ -75,7 +77,7 @@ func checkProofProcess(positions *token.FileSet, file *ast.File, src []byte) err
 				return true
 			}
 			switch source(call.Fun) {
-			case "fmt.Println", "fmt.Printf", "proofReject", "proofRequire":
+			case "fmt.Fprintln", "fmt.Fprintf", "proofReject", "proofRequire":
 			case "b.history":
 				if mode != `"inspect"` {
 					err = fmt.Errorf("unexpected history read")
@@ -113,6 +115,7 @@ func testProofRestartBoundary(t *testing.T, process, recovery []byte) {
 		{proofProcessFile, "ctx, exe,", "ctx, in.Step,"},
 		{proofProcessFile, "-test.run=^TestPeerAbsentProcessHelper$", "-test.run=.*"},
 		{proofProcessFile, "cmd.Dir = root", "cmd.Path = root"},
+		{proofProcessFile, "cmd.Stderr = &protocol", "cmd.Stdout = &protocol"},
 		{proofProcessFile, "cmd.Env = []string{", "cmd.Env = os.Environ()\n _ = []string{"},
 		{proofProcessFile, "var exit *exec.ExitError", "exec.Command(in.Step)\n var exit *exec.ExitError"},
 		{proofProcessFile, "h, err := b.history()", "h, err := beginProof()"},

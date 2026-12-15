@@ -99,7 +99,7 @@ func TestPeerAbsentHistoryFaults(t *testing.T) {
 			}
 			// Preserve a matching count for malformed book mutations. Otherwise
 			// a missing witness alone would hide a broken history validator.
-			if name != "manager_only" && name != "lab_only" && name != "alias" && name != "absent" {
+			if name != "manager_only" && name != "lab_only" && name != "alias" && name != "absent" && name != "forged_transition" {
 				mark, err := readProofSlot(proofSlot(f.books.witness, 0))
 				proofRequire(t, err)
 				slot(b.witness, 0, mark)
@@ -136,8 +136,10 @@ func TestPeerAbsentHistoryFaults(t *testing.T) {
 			case "absent":
 				b.manager = proofSlot(b.manager, 1)
 			case "forged_transition":
-				e := proofEvent{"", f.nonce, f.attempt, "closed", proofHash(first)}
-				raw := proofJSON(proofEntry{e, proofHash(proofJSON(e))})
+				e := proofEvent{"", f.nonce, f.attempt, "closed", proofHash(first), f.view.Clock}
+				item := proofEntry{e, proofHash(proofJSON(e))}
+				raw := proofJSON(item)
+				slot(b.witness, 0, b.checkpoint(0, item.Hash))
 				slot(b.manager, 0, raw)
 				slot(b.lab, 0, raw)
 			}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"time"
 )
 
 // A separate witness keeps a high-water mark outside both restorable books.
@@ -19,9 +20,41 @@ type proofBooks struct {
 	// Zero except in the disposable subprocess. No callback is allowed at
 	// the write boundary. A fault can only interrupt the operation.
 	crashStep, crashPoint string
+	contender             int
 }
 
 const proofCrashExit = 83
+const proofContenders = 4
+
+// Only the competing child processes meet here. Each has verified an
+// empty history. All must reach the same exclusive write before any
+// can proceed. The parent checks each digest after the children exit.
+func (b proofBooks) awaitContenders(h proofHistory, item proofEntry) error {
+	if h.next != 0 || item.Event.Step != "prepared" {
+		return errProofOrder
+	}
+	if err := writeProofSlot(proofSlot("contest", b.contender), []byte(item.Hash)); err != nil {
+		return err
+	}
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			return errProofWindow
+		case <-poll.C:
+			items, err := os.ReadDir("contest")
+			if err != nil || len(items) > proofContenders {
+				return errProofOrder
+			}
+			if len(items) == proofContenders {
+				return nil
+			}
+		}
+	}
+}
 
 func (b proofBooks) interrupt(step, point string) {
 	if b.crashStep == step && b.crashPoint == point {
@@ -46,6 +79,7 @@ func (b proofBooks) checkpoint(n int, hash string) []byte {
 
 type proofEvent struct {
 	Previous, Nonce, Attempt, Step, InputHash string
+	Clock                                     proofClock
 }
 
 type proofEntry struct {
@@ -178,7 +212,7 @@ func (b proofBooks) history() (proofHistory, error) {
 }
 
 func (h proofHistory) allows(e proofEvent) bool {
-	if h.next >= 4096 || !proofDigest(e.InputHash) || !proofID(e.Nonce) {
+	if h.next >= 4096 || !proofDigest(e.InputHash) || !proofID(e.Nonce) || !e.Clock.validAfter(proofClock{}) {
 		return false
 	}
 	if h.idle() {
@@ -186,7 +220,7 @@ func (h proofHistory) allows(e proofEvent) bool {
 		// including a stop and a cleanup after a failed final readback.
 		return h.next <= 4096-11 && e.Step == "prepared" && e.Attempt == "" && !h.nonces[e.Nonce]
 	}
-	if e.Nonce != h.last.Nonce {
+	if e.Nonce != h.last.Nonce || !e.Clock.validAfter(h.last.Clock) {
 		return false
 	}
 	if e.Step == "paired" {
@@ -213,6 +247,11 @@ func (b proofBooks) claim(event proofEvent) (string, error) {
 	b.interrupt(event.Step, "before")
 	item := proofEntry{event, proofHash(proofJSON(event))}
 	raw := proofJSON(item)
+	if b.contender != 0 {
+		if err := b.awaitContenders(h, item); err != nil {
+			return "", err
+		}
+	}
 	// Competing processes must first win the same exclusive witness slot.
 	// An interrupted write can permanently consume the opportunity.
 	for _, slot := range []struct {
