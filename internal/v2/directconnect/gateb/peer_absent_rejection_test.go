@@ -268,13 +268,16 @@ func TestPeerAbsentLedger(t *testing.T) {
 }
 
 func TestPeerAbsentReady(t *testing.T) {
-	for _, name := range []string{"ledger_i", "ledger_r", "pid", "start", "image", "envelope", "host", "missing", "extra_link", "changed_links", "changed_owner", "expired", "revoked"} {
+	for _, name := range []string{"ledger_i", "ledger_r", "pid", "start", "image", "envelope", "host", "missing", "extra_link", "changed_links", "changed_owner", "expired", "revoked", "baseline"} {
 		t.Run(name, func(t *testing.T) {
 			f := newProof(t)
 			f.issue(t)
 			s, v := f.session, f.view
 			want := errProofScope
 			switch name {
+			case "baseline":
+				v.Before.Snapshot = proofHash(nil)
+				want = errProofBinding
 			case "ledger_i":
 				v.Readings[0].Trip = "unknown"
 				want = errProofEvidence

@@ -127,6 +127,7 @@ func (r proofRegistry) verify(domain string, signed proofSeal, expected any) err
 }
 
 type proofBefore struct {
+	Controller                            string
 	At                                    proofClock
 	Snapshot                              string
 	Classes                               int

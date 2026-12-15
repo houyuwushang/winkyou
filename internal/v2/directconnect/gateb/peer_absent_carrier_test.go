@@ -38,6 +38,7 @@ func (p *proofStream) Write(b []byte) (int, error) {
 		return 0, errProofEvidence
 	}
 	p.out += len(b)
+	proofWriteWitness()
 	return len(b), nil
 }
 
