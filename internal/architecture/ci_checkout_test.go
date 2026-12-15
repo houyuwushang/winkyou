@@ -9,14 +9,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Use the same reviewed commit for every checkout, including release jobs.
-// Unrelated actions have their own policies.
+const ciUploadArtifact = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" // v7.0.2
+
+// Use the same reviewed commits in release jobs and the timing composite.
 func ciCheckoutAllowed(step ciGoSetupStep) bool {
 	repo, _, _ := strings.Cut(strings.TrimSpace(step.Uses), "@")
-	if !strings.EqualFold(strings.TrimSuffix(repo, "/"), "actions/checkout") {
-		return true
+	switch strings.ToLower(strings.TrimSuffix(repo, "/")) {
+	case "actions/checkout":
+		return step.Uses == ciFieldCheckout && step.With["persist-credentials"] == "false"
+	case "actions/upload-artifact":
+		return step.Uses == ciUploadArtifact
 	}
-	return step.Uses == ciFieldCheckout && step.With["persist-credentials"] == "false"
+	return true
 }
 
 func TestCICheckoutPolicy(t *testing.T) {
@@ -25,7 +29,21 @@ func TestCICheckoutPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := 0
+	found, uploads := 0, 0
+	check := func(name string, steps []ciGoSetupStep) {
+		t.Helper()
+		for i, step := range steps {
+			if !ciCheckoutAllowed(step) {
+				t.Errorf("%s step %d must pin the reviewed action and disable checkout credential persistence", name, i+1)
+			}
+			switch step.Uses {
+			case ciFieldCheckout:
+				found++
+			case ciUploadArtifact:
+				uploads++
+			}
+		}
+	}
 	for _, f := range files {
 		if ext := filepath.Ext(f.Name()); ext != ".yml" && ext != ".yaml" {
 			continue
@@ -41,20 +59,24 @@ func TestCICheckoutPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		for job, j := range workflow.Jobs {
-			for i, step := range j.Steps {
-				if !ciCheckoutAllowed(step) {
-					t.Errorf("%s/%s step %d must pin checkout and disable credential persistence", f.Name(), job, i+1)
-				}
-				if step.Uses == ciFieldCheckout {
-					found++
-				}
-			}
+			check(f.Name()+"/"+job, j.Steps)
 		}
 	}
-	if found == 0 {
-		t.Fatal("missing checkout steps")
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), ".github", "actions", "fixture-timing", "action.yml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("checked %d pinned checkout steps", found)
+	var composite struct {
+		Runs struct{ Steps []ciGoSetupStep }
+	}
+	if err := yaml.Unmarshal(data, &composite); err != nil {
+		t.Fatal(err)
+	}
+	check("fixture-timing", composite.Runs.Steps)
+	if found == 0 || uploads == 0 {
+		t.Fatal("missing checkout or artifact upload steps")
+	}
+	t.Logf("checked %d pinned checkout and %d upload steps", found, uploads)
 }
 
 func TestCICheckoutPolicyMutations(t *testing.T) {
@@ -64,7 +86,8 @@ func TestCICheckoutPolicyMutations(t *testing.T) {
 	}
 	for _, ref := range []string{
 		"actions/checkout@v4", strings.ToUpper("actions/checkout") + "@main", "actions/checkout",
-		ciFieldCheckout[:len(ciFieldCheckout)-1], ciFieldCheckout + "0", strings.Replace(ciFieldCheckout, "11d5", "11d6", 1),
+		ciFieldCheckout[:len(ciFieldCheckout)-1], ciFieldCheckout + "0", strings.Replace(ciFieldCheckout, "3d3c", "3d3d", 1),
+		"actions/upload-artifact@v4", ciUploadArtifact + "0", ciUploadArtifact[:len(ciUploadArtifact)-1],
 	} {
 		bad := step
 		bad.Uses = ref

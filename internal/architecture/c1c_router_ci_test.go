@@ -56,7 +56,7 @@ const c1cRouterFailureUpload = `      - name: Validate redacted router failure e
         run: go test ./internal/architecture -run '^TestC1cRouterFailureEvidencePrivacy$' -count=1
       - name: Upload redacted router failure evidence
         if: failure() && steps.router-failure-privacy.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: ` + ciUploadArtifact + ` # v7.0.2
         with:
           name: router-failure-summary
           path: /tmp/winkyou-c1c-router-failure/*.json
@@ -75,6 +75,7 @@ func TestC1cRouterFailureUploadMutation(t *testing.T) {
 	}
 	for _, change := range [][2]string{
 		{"if: failure()", "if: always()"},
+		{ciUploadArtifact, "actions/upload-artifact@v4"},
 		{" && steps.router-failure-privacy.outcome == 'success'", ""},
 		{"/tmp/winkyou-c1c-router-failure/*.json", "/tmp/**"},
 		{"^TestC1cRouterFailureEvidencePrivacy$", "^TestC1cRouter$"},

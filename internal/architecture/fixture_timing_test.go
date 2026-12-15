@@ -47,7 +47,7 @@ func fixtureTimingJobValid(data []byte, job, artifact, digest string) bool {
 		}
 		block = strings.Replace(block, env, "", 1)
 		block = strings.Replace(block, capture, "", 1)
-		const checkout = "uses: " + ciFieldCheckout + " # v4.4.0\n        with:\n          persist-credentials: false\n"
+		const checkout = "uses: " + ciFieldCheckout + " # v7.0.1\n        with:\n          persist-credentials: false\n"
 		if strings.Count(block, checkout) != 1 {
 			return false
 		}
@@ -121,8 +121,15 @@ func TestGateC1bFixtureTimingJobEnvContext(t *testing.T) {
 }
 
 func fixtureTimingActionValid(data []byte) bool {
+	const upload = "- uses: " + ciUploadArtifact + " # v7.0.2"
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if strings.Count(text, upload+"\n") != 1 {
+		return false
+	}
+	// Keep the historical digest for the complete validation and upload policy.
+	text = strings.Replace(text, upload, "- uses: actions/upload-artifact@v4", 1)
 	var lines []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			lines = append(lines, line)
 		}
@@ -139,6 +146,7 @@ func TestGateC1bFixtureTimingArtifactMutations(t *testing.T) {
 	}
 	for _, mutation := range [][2]string{
 		{"python scripts/ci-fixture-timing.py summarize", "true"},
+		{ciUploadArtifact, "actions/upload-artifact@v4"},
 		{"fixture-timing-export/*.json", "**/*"},
 		{"if-no-files-found: error", "if-no-files-found: ignore"},
 		{"retention-days: 14", "retention-days: 90"},

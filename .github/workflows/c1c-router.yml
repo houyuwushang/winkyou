@@ -15,7 +15,7 @@ jobs:
     #       420 isolated matrix + 60 guardian crash) * 1.25 / 60) = 15.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -99,7 +99,7 @@ jobs:
         run: go test ./internal/architecture -run '^TestC1cRouterFailureEvidencePrivacy$' -count=1
       - name: Upload redacted router failure evidence
         if: failure() && steps.router-failure-privacy.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: router-failure-summary
           path: /tmp/winkyou-c1c-router-failure/*.json

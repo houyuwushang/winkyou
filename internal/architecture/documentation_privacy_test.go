@@ -42,6 +42,7 @@ var (
 	docAtTokens  = regexp.MustCompile("(?:" +
 		regexp.QuoteMeta(ciGoSetupAction) + "|" +
 		regexp.QuoteMeta(ciFieldCheckout) + "|" +
+		regexp.QuoteMeta(ciUploadArtifact) + "|" +
 		"main@[a-f0-9]{7,40}|github\\.com/flynn/noise" + "@v1\\.1\\.0|" +
 		"actions/(?:checkout|setup-go|upload-artifact)@v[0-9]+|" +
 		"wink-stund@(?:3478|3479)?\\.service|" +
@@ -371,7 +372,7 @@ func TestPublicDocumentationPrivacy(t *testing.T) {
 
 func TestPublicDocumentationPrivacySyntax(t *testing.T) {
 	good := []string{
-		"uses: " + ciFieldCheckout + " # v4.4.0",
+		"uses: " + ciFieldCheckout + " # v7.0.1", "uses: " + ciUploadArtifact + " # v7.0.2",
 		"1.2.3.4", // explicitly retained synthetic example, IPV4_12
 		"192.0.2.1 198.51.100.20 203.0.113.3 ::1 [2001:db8::1] 127.0.0.2 0.0.0.0 ::",
 		"10.0.0.1 10.0.0.2 10.0.0.0/24 100.64.0.0/10 198.18.0.0/15 128." + "0.0.0/1",
@@ -407,6 +408,7 @@ func TestPublicDocumentationPrivacySyntax(t *testing.T) {
 		"SHA256:" + strings.Repeat("A", 43), "02:00:00:00:00:01",
 		"uses: actions/checkout@v4 synthetic-user" + "@" + "host.invalid", "$a = @(1); synthetic-user" + "@" + "host.invalid",
 		"uses: " + ciFieldCheckout + "0", "uses: " + ciFieldCheckout + " synthetic-user" + "@" + "host.invalid",
+		"uses: " + ciUploadArtifact + "0", "uses: " + ciUploadArtifact + " synthetic-user" + "@" + "host.invalid",
 		"uses: actions/checkout" + "@" + strings.Repeat("f", 40),
 		"`@` synthetic-user" + "@" + "host.invalid", "`main@1234567` synthetic-user" + "@" + "host.invalid",
 		"wink-stund" + "@" + "3478.service.extra", "unknown_error" + "@" + "unknown_stage",
