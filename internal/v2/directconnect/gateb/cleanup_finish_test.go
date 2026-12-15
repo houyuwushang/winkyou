@@ -76,7 +76,7 @@ func TestCleanupHonorsPreviouslyDurableFinish(t *testing.T) {
 	}
 }
 
-func newCleanupFinishGovernor(t *testing.T) (*governor.Governor, *governor.PeerLease, *governor.AttemptLease) {
+func newPrivateTestGovernor(t *testing.T, profile governor.Profile) (*governor.Governor, string) {
 	t.Helper()
 	namespace := t.TempDir()
 	// Same synthetic clear-state format used by probeio's real-governor tests;
@@ -102,12 +102,18 @@ func newCleanupFinishGovernor(t *testing.T) (*governor.Governor, *governor.PeerL
 	if err != nil {
 		t.Fatal("acquire private test owner")
 	}
-	machine, err := governor.New(owner, governor.ProfilePhase1Machine, nil)
+	machine, err := governor.New(owner, profile, nil)
 	if err != nil {
 		_ = owner.Close()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = machine.Close() })
+	return machine, namespace
+}
+
+func newCleanupFinishGovernor(t *testing.T) (*governor.Governor, *governor.PeerLease, *governor.AttemptLease) {
+	t.Helper()
+	machine, _ := newPrivateTestGovernor(t, governor.ProfilePhase1Machine)
 	peer, err := machine.AcquirePeer("cleanup-peer")
 	if err != nil {
 		t.Fatal(err)
