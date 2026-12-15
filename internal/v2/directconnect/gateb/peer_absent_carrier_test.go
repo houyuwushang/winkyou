@@ -19,6 +19,7 @@ import (
 type proofStream struct {
 	mu              sync.Mutex
 	input           *bytes.Reader
+	expected        []byte
 	in, out, closes int
 }
 
@@ -33,6 +34,9 @@ func (p *proofStream) Read(b []byte) (int, error) {
 func (p *proofStream) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.out != 0 || len(p.expected) == 0 || !bytes.Equal(b, p.expected) {
+		return 0, errProofEvidence
+	}
 	p.out += len(b)
 	proofWriteWitness()
 	return len(b), nil
@@ -72,7 +76,11 @@ func observeProof(ctx context.Context, machine *governor.Governor, id string, wi
 		return obs, err
 	}
 	defer func() { err = errors.Join(err, attempt.Close()) }()
-	stream := &proofStream{input: bytes.NewReader(wire)}
+	expected, err := proofInitiatorFrame(id)
+	if err != nil {
+		return obs, err
+	}
+	stream := &proofStream{input: bytes.NewReader(wire), expected: expected}
 	carrier, err := oobcarrier.AdoptHardNAT(oobcarrier.HardNATConfig{
 		Lease: attempt, Stream: stream, OOBChannelID: id, Role: directattempt.RoleInitiator,
 		PlannerProfile: env.Profile, ResourceClass: env.ResourceClass,
@@ -126,7 +134,7 @@ func (s *proofSession) reserveProbe(ctx context.Context, v proofView, machine *g
 	if err := s.active("ready", v, 60*time.Second); err != nil {
 		return nil, nil, err
 	}
-	if ctx.Err() != nil || !v.Ready || v.Owner != s.owner || v.Readings != s.verified.Readings || machine == nil || size > 4096 {
+	if ctx.Err() != nil || !v.Ready || !v.LoopbackOnly || v.Owner != s.owner || v.Readings != s.verified.Readings || machine == nil || size > 4096 {
 		return nil, nil, s.stop(errProofEvidence)
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(55*time.Second, s.remaining(v.Clock)))

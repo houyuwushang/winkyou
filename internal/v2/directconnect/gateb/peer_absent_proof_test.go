@@ -152,14 +152,45 @@ func (f *proofFixture) after() proofAfter {
 	return proofAfter{f.view.Owner, true, true, true, true, f.view.Readings}
 }
 
+func proofEncodePresence(id string, slot rendezvouswire.Slot) ([]byte, error) {
+	const profile = rendezvouswire.CallerProvidedStreamProfile
+	payload, err := rendezvouswire.PresencePayloadForProfile(profile, id, slot)
+	if err != nil {
+		return nil, err
+	}
+	return rendezvouswire.EncodeForProfile(profile, rendezvouswire.KindPresence, payload)
+}
+
+func proofInitiatorFrame(id string) ([]byte, error) {
+	return proofEncodePresence(id, rendezvouswire.SlotA)
+}
+
 func proofPresence(t *testing.T, id string) []byte {
 	t.Helper()
-	const profile = rendezvouswire.CallerProvidedStreamProfile
-	payload, err := rendezvouswire.PresencePayloadForProfile(profile, id, rendezvouswire.SlotB)
-	proofRequire(t, err)
-	frame, err := rendezvouswire.EncodeForProfile(profile, rendezvouswire.KindPresence, payload)
+	frame, err := proofEncodePresence(id, rendezvouswire.SlotB)
 	proofRequire(t, err)
 	return frame
+}
+
+func TestPeerAbsentWriteBinding(t *testing.T) {
+	id := proofRandomID(t)
+	want, err := proofInitiatorFrame(id)
+	proofRequire(t, err)
+	other, err := proofInitiatorFrame(proofRandomID(t))
+	proofRequire(t, err)
+	for _, raw := range [][]byte{nil, want[:len(want)-1], other, proofPresence(t, id)} {
+		p := &proofStream{expected: want}
+		n, err := p.Write(raw)
+		proofReject(t, err, errProofEvidence)
+		if n != 0 || p.out != 0 {
+			t.Fatal("counted an invalid outbound frame")
+		}
+	}
+	p := &proofStream{expected: want}
+	_, err = p.Write(want)
+	proofRequire(t, err)
+	_, err = p.Write(want)
+	proofReject(t, err, errProofEvidence)
 }
 
 func TestPeerAbsentCarrier(t *testing.T) {

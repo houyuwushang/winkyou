@@ -84,6 +84,8 @@ func (s *proofSession) active(step string, v proofView, reserve time.Duration) e
 	if !v.Clock.validAfter(s.last) {
 		return s.stop(errProofWindow)
 	}
+	// Preserve the last observed time even when this check latches a stop.
+	s.last = v.Clock
 	if step != "prepared" {
 		if s.remaining(v.Clock) <= reserve {
 			return s.stop(errProofWindow)
@@ -92,7 +94,6 @@ func (s *proofSession) active(step string, v proofView, reserve time.Duration) e
 			return s.stop(errProofBinding)
 		}
 	}
-	s.last = v.Clock
 	return nil
 }
 
@@ -215,7 +216,7 @@ func (s *proofSession) ready(v proofView, observed proofOwner) error {
 			return err
 		}
 	}
-	if !v.Ready || observed != v.Owner || observed.PID == 0 || observed.Start == 0 ||
+	if !v.Ready || !v.LoopbackOnly || observed != v.Owner || observed.PID == 0 || observed.Start == 0 ||
 		observed.Envelope != s.envelope || observed.Image != s.trust.Policy.Router ||
 		observed.Net != v.Outer || observed.Net == 0 || observed.Net == v.Host {
 		return s.stop(errProofScope)
@@ -245,19 +246,25 @@ func (s *proofSession) finish(after proofAfter) error {
 	return s.record("closed", after)
 }
 
-func (s *proofSession) cleanupBody(at time.Time, after proofAfter) proofCleanupBody {
-	return proofCleanupBody{s.trust.Policy, s.nonce, s.attempt, proofHash([]byte(s.first.Error())), s.tip, proofStamp(at), proofHash(proofJSON(after)), s.owner}
+func (s *proofSession) cleanupBody(at proofClock, after proofAfter) proofCleanupBody {
+	return proofCleanupBody{s.trust.Policy, s.nonce, s.attempt, proofHash([]byte(s.first.Error())), s.tip, proofStamp(at.UTC), proofHash(proofJSON(after)), s.owner, at.Elapsed}
 }
 
-func (s *proofSession) cleanup(v proofView, at time.Time, seal proofSeal, after proofAfter) error {
+func (s *proofSession) cleanup(v proofView, at proofClock, seal proofSeal, after proofAfter) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.step != "stopped" || s.first == nil {
 		return errProofOrder
 	}
-	if v.Trust != s.trust || !v.Clock.validAfter(s.last) || at.Before(s.last.UTC) || at.After(v.Clock.UTC) ||
-		at.Nanosecond() != 0 || v.Clock.UTC.Sub(at) > proofFresh {
+	if v.Trust != s.trust || !at.validAfter(s.last) || !v.Clock.validAfter(at) ||
+		at.UTC.Nanosecond() != 0 || v.Clock.ageSince(at) > proofFresh {
 		return errProofWindow
+	}
+	// Once issued, a missing or rejected owner is indeterminate. No later
+	// empty snapshot can turn it into proof of a pre-launch stop.
+	if !v.LoopbackOnly || !v.StopAvailable || v.Before != s.before ||
+		(s.owner == (proofOwner{}) && (s.envelope != "" || v.Ready || after.Cancelled || after.Teardown)) {
+		return errProofEvidence
 	}
 	if v.Controller != s.controller || v.Owner != s.owner || after.Owner != s.owner || !after.Empty || !after.BaselineEqual ||
 		!v.Isolated || v.Controllers != 1 || s.attempt == "" || !s.sameResources(v) ||

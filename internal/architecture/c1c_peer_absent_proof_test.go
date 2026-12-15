@@ -153,7 +153,7 @@ func checkPeerAbsentSource(name string, src []byte) error {
 		}
 		switch path {
 		case "p.mu.Lock", "p.mu.Unlock", "p.input.Read", "min", "proofWriteWitness",
-			"s.active", "s.record", "s.stop", "s.remaining", "ctx.Err", "observeProof", "bytes.NewReader",
+			"s.active", "s.record", "s.stop", "s.remaining", "ctx.Err", "observeProof", "bytes.NewReader", "proofInitiatorFrame", "bytes.Equal",
 			"machine.Snapshot", "r.classify", "errors.As", "errors.Is":
 			seen[path]++
 		default:

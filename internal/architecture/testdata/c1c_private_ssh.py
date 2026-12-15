@@ -42,50 +42,97 @@ def counters():
     return {e["counter"]["name"].removeprefix("c1c_"): e["counter"]["packets"] for e in entries if "counter" in e}
 
 
-def verify(start, end, lines):
+def verify(start, end, traces):
     require(start == dict(syn=0, reset=0, udp=0, other=0), "baseline")
     require(end == dict(syn=1, reset=1, udp=0, other=0), "egress")
-    execs = [line for line in lines if line.startswith(("execve(", "execveat("))]
-    require(len(execs) == 2 and execs[0].startswith('execve("./proof.test",') and
-            execs[1].startswith('execve("/usr/bin/ssh",') and
-            all(re.search(r'=\s*0$', line) for line in execs), "children")
-    sockets = [line for line in lines if line.startswith(("socket(AF_INET", "socket(AF_PACKET"))]
-    require(len(sockets) == 1 and sockets[0].startswith("socket(AF_INET, SOCK_STREAM"),
-            "socket_budget")
-    calls = [line for line in lines if line.startswith("connect(") and "sa_family=AF_INET" in line]
-    require(len(calls) == 1 and 'sa_family=AF_INET, sin_port=htons(40222)' in calls[0] and
-            'inet_addr("127.0.0.1")' in calls[0], "target")
-    require(any("ECONNREFUSED" in line and
-                (line == calls[0] or ("SO_ERROR" in line and line.startswith("getsockopt(")))
-                for line in lines), "refusal")
+
+    def events(prefix):
+        return [(pid, i, line) for pid, lines in traces.items() for i, line in enumerate(lines)
+                if line.startswith(prefix)]
+
+    execs = events(("execve(", "execveat("))
+    require(len(execs) == 3 and all(re.search(r'=\s*0$', line) for _, _, line in execs), "children")
+
+    def execution(path):
+        matches = [(pid, i) for pid, i, line in execs if line.startswith(f'execve("{path}",')]
+        require(len(matches) == 1, "children")
+        return matches[0]
+
+    wrapper, drop = execution("/usr/bin/setpriv")
+    parent, probe = execution("./proof.test")
+    child, ssh = execution("/usr/bin/ssh")
+    require(wrapper == parent and drop < probe and parent != child, "children")
+    require(not events("listen("), "listener")
+    sockets = events(("socket(AF_INET", "socket(AF_PACKET"))
+    require(len(sockets) == 1, "socket_budget")
+    pid, opened, line = sockets[0]
+    match = re.fullmatch(r"socket\(AF_INET, SOCK_STREAM(?:\|SOCK_\w+)*, [^)]*\)\s*=\s*(\d+)", line)
+    require(pid == child and opened > ssh and match, "socket_budget")
+    fd = match[1]
+    calls = [e for e in events("connect(") if "sa_family=AF_INET" in e[2]]
+    require(len(calls) == 1, "target")
+    pid, connected, call = calls[0]
+    require(pid == child and connected > opened and
+            call.startswith("connect(" + fd + ", {sa_family=AF_INET, sin_port=htons(40222), ") and
+            'inet_addr("127.0.0.1")' in call, "target")
+    live = []
+    for line in traces[child][opened+1:]:
+        if line.startswith("close(" + fd + ")"):
+            break
+        live.append(line)
+    require(call in live, "target")
+    if re.search(r"=\s*-1 ECONNREFUSED\b", call):
+        return
+    require(re.search(r"=\s*-1 EINPROGRESS\b", call) and any(
+        re.fullmatch(r"getsockopt\(" + fd + r", SOL_SOCKET, SO_ERROR, \[ECONNREFUSED\], \[4\]\)\s*=\s*0", line)
+        for line in live[live.index(call)+1:]), "refusal")
 
 
 def self_test():
     start = dict(syn=0, reset=0, udp=0, other=0)
     end = dict(syn=1, reset=1, udp=0, other=0)
-    lines = ['execve("./proof.test", [], []) = 0', 'execve("/usr/bin/ssh", [], []) = 0',
-             "socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) = 3",
-             'connect(3, {sa_family=AF_INET, sin_port=htons(40222), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS',
-             "getsockopt(3, SOL_SOCKET, SO_ERROR, [ECONNREFUSED], [4]) = 0"]
-    verify(start, end, lines)
-    for expected, before, after, changed in [
-        ("baseline", {}, end, lines),
-        ("egress", start, dict(end, udp=1), lines),
-        ("egress", start, dict(end, syn=0), lines),
-        ("egress", start, dict(end, other=1), lines),
-        ("children", start, end, lines + [lines[1]]),
-        ("socket_budget", start, end, lines + ["socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP) = -1"]),
-        ("target", start, end, lines + [lines[3]]),
-        ("target", start, end, [x.replace("40222", "40223") for x in lines]),
-        ("refusal", start, end, lines[:-1]),
-    ]:
+    parent = ['execve("/usr/bin/setpriv", [], []) = 0', 'execve("./proof.test", [], []) = 0']
+    ssh = 'execve("/usr/bin/ssh", [], []) = 0'
+    opened = "socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) = 3"
+    connect = 'connect(3, {sa_family=AF_INET, sin_port=htons(40222), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS'
+    error = "getsockopt(3, SOL_SOCKET, SO_ERROR, [ECONNREFUSED], [4]) = 0"
+    close = "close(3) = 0"
+
+    def traces(*child, extra=()):
+        return {2: list(child), 1: parent, 3: list(extra)}
+
+    normal = traces(ssh, opened, connect, error, close)
+    verify(start, end, normal)
+    verify(start, end, traces(ssh, opened, connect.replace("EINPROGRESS", "ECONNREFUSED"), close))
+    cases = [
+        ("baseline", {}, end, normal),
+        ("egress", start, dict(end, udp=1), normal),
+        ("egress", start, dict(end, syn=0), normal),
+        ("egress", start, dict(end, other=1), normal),
+        ("children", start, end, traces(ssh, opened, connect, error, ssh)),
+        ("socket_budget", start, end, traces(ssh, opened, connect, error, extra=["socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP) = -1"])),
+        ("socket_budget", start, end, traces(opened, connect, error, ssh)),
+        ("socket_budget", start, end, traces(ssh, extra=[opened, connect, error])),
+        ("target", start, end, traces(ssh, opened, connect, error, connect)),
+        ("target", start, end, traces(ssh, opened, connect.replace("40222", "40223"), error)),
+        ("target", start, end, traces(ssh, opened, connect.replace("(3,", "(5,"), error)),
+        ("target", start, end, traces(ssh, opened, close, connect, error)),
+        ("target", start, end, traces(ssh, opened, error, extra=[connect])),
+        ("refusal", start, end, traces(ssh, opened, connect)),
+        ("refusal", start, end, traces(ssh, opened, connect, error.replace("(3,", "(5,"))),
+        ("refusal", start, end, traces(ssh, opened, connect, extra=[error])),
+        ("refusal", start, end, traces(ssh, opened, error, connect)),
+        ("refusal", start, end, traces(ssh, opened, connect, close, error)),
+        ("listener", start, end, traces(ssh, opened, connect, error, extra=["listen(3, 1) = 0"])),
+    ]
+    for expected, before, after, changed in cases:
         try:
             verify(before, after, changed)
         except RuntimeError as err:
             require(str(err) == expected, "wrong rejection")
         else:
             raise RuntimeError("mutation accepted")
-    print("C1C_COUNTER_TEST mutations_rejected=9")
+    print("C1C_COUNTER_TEST mutations_rejected=" + str(len(cases)))
 
 
 def run():
@@ -105,19 +152,23 @@ def run():
     require(not command("ss", "-H", "-lntu").strip(), "listener")
     command("nft", "-f", "-", data=POLICY)
     before = counters()
-    with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp)
-        os.chown(root, uid, gid)
+    # The root tracer owns a separate 0700 directory. The tracee sees
+    # only its scratch directory and drops privileges before exec.
+    with tempfile.TemporaryDirectory() as evidence, tempfile.TemporaryDirectory() as temp:
+        root = Path(evidence)
+        require(root.stat().st_uid == 0 and root.stat().st_mode & 0o777 == 0o700, "trace_owner")
+        os.chown(temp, uid, gid)
         env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": temp,
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                "WINKYOU_C1C_PRIVATE_SSH_PROOF": "1", "WINKYOU_C1C_PARENT_NET": parent,
                "GORACE": "halt_on_error=1"}
         result = subprocess.run([
+            "/usr/bin/strace", "-ff", "-qq", "-s", "80",
+            "-e", "trace=execve,execveat,socket,connect,getsockopt,listen,close", "-o", str(root / "trace"),
             "/usr/bin/setpriv", "--reuid", str(uid), "--regid", str(gid), "--clear-groups",
-            "--no-new-privs", "--bounding-set=-all", "/usr/bin/strace", "-ff", "-qq", "-s", "80",
-            "-e", "trace=execve,execveat,socket,connect,getsockopt", "-o", str(root / "trace"),
+            "--no-new-privs", "--bounding-set=-all",
             "./proof.test", "-test.run", "^TestPeerAbsentLinuxSSH$", "-test.v", "-test.count=1",
-            "-test.timeout=35s"], env=env, timeout=45, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            "-test.timeout=35s"], env=env, umask=0o077, timeout=45, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True)
         after = counters()
         print("C1C_COUNTERS", before, after, flush=True)
@@ -132,9 +183,11 @@ def run():
         require(result.returncode == 0 and proof == [
             "class=oob_stream_closed stage=present ssh_exited=true drained=true owner_reacquired=true journal_absent=true trip_unchanged=true replay_denied=true"
         ], "test_witness")
-        traces = [p.read_text(encoding="utf-8", errors="replace").splitlines() for p in root.glob("trace.*")]
-        traces.sort(key=lambda group: not any(x.startswith('execve("./proof.test",') for x in group))
-        verify(before, after, [line for group in traces for line in group])
+        traces = {}
+        for p in root.glob("trace.*"):
+            require(p.stat().st_uid == 0 and p.stat().st_mode & 0o077 == 0, "trace_owner")
+            traces[p.name] = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        verify(before, after, traces)
         require(not command("ss", "-H", "-lntu").strip(), "listener residue")
         require([p.name for p in Path("/proc").iterdir() if p.name.isdigit()] == ["1"], "process residue")
         print("C1C_PRIVATE_SSH", proof[0], "children=1 tcp_connect=1 udp_sockets=0 residual_processes=0")
