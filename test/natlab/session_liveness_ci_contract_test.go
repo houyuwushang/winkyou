@@ -128,7 +128,7 @@ func livenessCISplitViolations(workflow livenessCIWorkflow) []string {
 			}
 		}
 		wantSetup := []livenessCIStep{
-			{Uses: "actions/checkout@v4"},
+			{Uses: ciCheckoutAction, With: map[string]string{"persist-credentials": "false"}},
 			{Uses: c1bMemoryGoSetupAction, TimeoutMinutes: "2", With: map[string]string{
 				"go-version-file": "go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
 			}},
@@ -233,6 +233,9 @@ func TestSessionLivenessCIContract(t *testing.T) {
 		})
 	}
 	for _, mutation := range []struct{ name, before, after, cause string }{
+		{"mutable-checkout", ciCheckoutAction, "actions/checkout@v4", "model exact original commands and setup"},
+		{"implicit-credentials", "        with:\n          persist-credentials: false\n", "", "owner exact original commands and setup"},
+		{"persist-credentials", "persist-credentials: false", "persist-credentials: true", "model exact original commands and setup"},
 		{"old-installer", c1bMemoryGoSetupAction, "actions/setup-go@v5", "model exact original commands and setup"},
 		{"unbounded-installer", "        timeout-minutes: 2\n", "", "owner exact original commands and setup"},
 		{"wrong-download-source", "          go-download-base-url: https://go.dev/dl\n", "", "model exact original commands and setup"},

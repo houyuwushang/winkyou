@@ -64,11 +64,12 @@ var c1bMemoryCIGroups = []struct {
 	{"fresh100", "Fresh100", 8, 9, 5, 6},
 }
 
+const ciCheckoutAction = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"       // v7.0.1
 const c1bMemoryGoSetupAction = "actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16" // v6.5.0
 
 func c1bMemoryCISetup() []c1bMemoryCIStep {
 	return []c1bMemoryCIStep{
-		{Name: "Check out repository", Uses: "actions/checkout@v4"},
+		{Name: "Check out repository", Uses: ciCheckoutAction, With: map[string]string{"persist-credentials": "false"}},
 		{Name: "Set up Go", Uses: c1bMemoryGoSetupAction, TimeoutMinutes: "2", With: map[string]string{
 			"go-version-file": "go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
 		}},
@@ -146,6 +147,9 @@ func TestGateC1bMemoryCIContractMutations(t *testing.T) {
 			name, cause string
 			change      func(*c1bMemoryCIJob)
 		}{
+			{"mutable-checkout", "exact commands, order, setup and step environment", func(j *c1bMemoryCIJob) { j.Steps[0].Uses = "actions/checkout@v4" }},
+			{"implicit-credentials", "exact commands, order, setup and step environment", func(j *c1bMemoryCIJob) { delete(j.Steps[0].With, "persist-credentials") }},
+			{"persist-credentials", "exact commands, order, setup and step environment", func(j *c1bMemoryCIJob) { j.Steps[0].With["persist-credentials"] = "true" }},
 			{"old-installer", "exact commands, order, setup and step environment", func(j *c1bMemoryCIJob) { j.Steps[1].Uses = "actions/setup-go@v5" }},
 			{"unbounded-installer", "exact commands, order, setup and step environment", func(j *c1bMemoryCIJob) { j.Steps[1].TimeoutMinutes = "" }},
 			{"wrong-download-source", "exact commands, order, setup and step environment", func(j *c1bMemoryCIJob) { delete(j.Steps[1].With, "go-download-base-url") }},

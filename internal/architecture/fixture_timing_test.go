@@ -17,8 +17,8 @@ import (
 // ignoring blank lines/indentation only. Removing exactly the authorized env
 // and collector must recover these complete job bodies: proof commands, counts,
 // test timeouts and selection stay frozen; only measured job caps change.
-// The official-source setup step below normalizes to the original
-// installer, preserving the historical digest for every other byte in each job.
+// Normalize only the reviewed checkout and official-source setup steps,
+// preserving the historical digest for every other byte in each job.
 var fixtureTimingJobs = []struct{ file, job, artifact, digest string }{
 	{"ci.yml", "gate-c1b-memory-pipelines", "fixture-timing-pipelines-${{ matrix.os }}", "2692cd2f133a7bce1f2f191439a86391d8b0ca855ca6b522668e4ffb5efd912b"},
 	{"ci.yml", "gate-c1b-memory-phases", "fixture-timing-phases-${{ matrix.os }}", "b8235449403663bda754d796d2c73e1617a9c22beae747a164e851fda7577238"},
@@ -47,6 +47,11 @@ func fixtureTimingJobValid(data []byte, job, artifact, digest string) bool {
 		}
 		block = strings.Replace(block, env, "", 1)
 		block = strings.Replace(block, capture, "", 1)
+		const checkout = "uses: " + ciFieldCheckout + " # v7.0.1\n        with:\n          persist-credentials: false\n"
+		if strings.Count(block, checkout) != 1 {
+			return false
+		}
+		block = strings.Replace(block, checkout, "uses: actions/checkout@v4\n", 1)
 		block = strings.ReplaceAll(block,
 			"uses: "+ciGoSetupAction+" # v6.5.0\n        timeout-minutes: 2\n        with:\n          go-version-file: go.mod\n          go-download-base-url: https://go.dev/dl\n          token: ''",
 			"uses: actions/setup-go@v5\n        with:\n          go-version-file: go.mod")
@@ -83,6 +88,8 @@ func TestGateC1bFixtureTimingPreservesCI(t *testing.T) {
 		for _, mutation := range [][2]string{
 			{"go test ", "go test -count=1 "}, {"timeout-minutes:", "changed-timeout-minutes:"},
 			{"halt_on_error=1", "halt_on_error=0"},
+			{ciFieldCheckout, "actions/checkout@v4"},
+			{"persist-credentials: false", "persist-credentials: true"},
 		} {
 			changed := strings.ReplaceAll(string(data), mutation[0], mutation[1])
 			if fixtureTimingJobValid([]byte(changed), fixture.job, fixture.artifact, fixture.digest) {
@@ -114,8 +121,15 @@ func TestGateC1bFixtureTimingJobEnvContext(t *testing.T) {
 }
 
 func fixtureTimingActionValid(data []byte) bool {
+	const upload = "- uses: " + ciUploadArtifact + " # v7.0.2"
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if strings.Count(text, upload+"\n") != 1 {
+		return false
+	}
+	// Keep the historical digest for the complete validation and upload policy.
+	text = strings.Replace(text, upload, "- uses: actions/upload-artifact@v4", 1)
 	var lines []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			lines = append(lines, line)
 		}
@@ -132,6 +146,7 @@ func TestGateC1bFixtureTimingArtifactMutations(t *testing.T) {
 	}
 	for _, mutation := range [][2]string{
 		{"python scripts/ci-fixture-timing.py summarize", "true"},
+		{ciUploadArtifact, "actions/upload-artifact@v4"},
 		{"fixture-timing-export/*.json", "**/*"},
 		{"if-no-files-found: error", "if-no-files-found: ignore"},
 		{"retention-days: 14", "retention-days: 90"},
