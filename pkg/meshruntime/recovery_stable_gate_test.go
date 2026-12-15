@@ -37,6 +37,11 @@ func TestRecoverySupervisorKeepsBootstrapUntilAlternateFirstHopStable(t *testing
 	const (
 		probation = 1500 * time.Millisecond
 		debounce  = 40 * time.Millisecond
+		// This test measures the stability barrier, not loss detection.
+		// Both healthy links expired at 80ms under Windows CI load (job
+		// 152472920527). Use the measured shortcut fixture budget from
+		// docs/FLAKE-179-SHORTCUT-LIVENESS.md, still below probation.
+		peerTimeout = 5 * 50 * time.Millisecond
 	)
 	config := func(nodeID string) runtimeConfig {
 		return runtimeConfig{
@@ -45,7 +50,7 @@ func TestRecoverySupervisorKeepsBootstrapUntilAlternateFirstHopStable(t *testing
 			DialRetry: 20 * time.Millisecond, HandshakeTimeout: time.Second,
 			SolveTimeout: time.Second, AttemptTimeout: 5 * time.Second,
 			Probation: probation, KeepAliveInterval: 10 * time.Millisecond,
-			PeerTimeout: 80 * time.Millisecond, RecoveryDebounce: debounce,
+			PeerTimeout: peerTimeout, RecoveryDebounce: debounce,
 			RecoveryMinBackoff: 30 * time.Millisecond, RecoveryMaxBackoff: 200 * time.Millisecond,
 			RecoveryStableReset: probation, TCPFrameTimeout: 16 * time.Second,
 			strategyName: runtimeTestStrategyName, strategyFactory: factory,

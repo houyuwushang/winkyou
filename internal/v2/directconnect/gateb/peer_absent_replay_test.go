@@ -92,10 +92,22 @@ func TestPeerAbsentHistoryFaults(t *testing.T) {
 	proofRequire(t, err)
 	for _, name := range []string{"manager_only", "lab_only", "rollback", "partial", "mismatch", "gap", "swapped", "alias", "absent", "forged_transition"} {
 		t.Run(name, func(t *testing.T) {
-			b := proofBooks{t.TempDir(), t.TempDir(), f.view.Trust}
+			b := newProofBooks(t, f.view.Trust)
 			slot := func(root string, n int, raw []byte) {
 				t.Helper()
 				proofRequire(t, writeProofSlot(proofSlot(root, n), raw))
+			}
+			// Preserve a matching count for malformed book mutations. Otherwise
+			// a missing witness alone would hide a broken history validator.
+			if name != "manager_only" && name != "lab_only" && name != "alias" && name != "absent" && name != "forged_transition" {
+				mark, err := readProofSlot(proofSlot(f.books.witness, 0))
+				proofRequire(t, err)
+				slot(b.witness, 0, mark)
+			}
+			if name == "swapped" {
+				mark, err := readProofSlot(proofSlot(f.books.witness, 1))
+				proofRequire(t, err)
+				slot(b.witness, 1, mark)
 			}
 			switch name {
 			case "manager_only":
@@ -124,8 +136,10 @@ func TestPeerAbsentHistoryFaults(t *testing.T) {
 			case "absent":
 				b.manager = proofSlot(b.manager, 1)
 			case "forged_transition":
-				e := proofEvent{"", f.nonce, f.attempt, "closed", proofHash(first)}
-				raw := proofJSON(proofEntry{e, proofHash(proofJSON(e))})
+				e := proofEvent{"", f.nonce, f.attempt, "closed", proofHash(first), f.view.Clock}
+				item := proofEntry{e, proofHash(proofJSON(e))}
+				raw := proofJSON(item)
+				slot(b.witness, 0, b.checkpoint(0, item.Hash))
 				slot(b.manager, 0, raw)
 				slot(b.lab, 0, raw)
 			}
@@ -156,6 +170,51 @@ func TestPeerAbsentClaimBeforeProbe(t *testing.T) {
 	}
 	_, err = s.probe(context.Background(), f.view, machine, nil)
 	proofReject(t, err, errProofOrder)
+}
+
+func TestPeerAbsentCleanupGuards(t *testing.T) {
+	for _, name := range []string{"unknown_owner", "before_stop", "stale_elapsed", "stale_utc"} {
+		t.Run(name, func(t *testing.T) {
+			f := newProof(t)
+			f.issue(t)
+			s := f.session
+			want := errProofWindow
+			if name == "unknown_owner" {
+				f.view.Owner = proofOwner{}
+				proofReject(t, s.ready(f.view, f.view.Owner), errProofScope)
+				want = errProofEvidence
+			} else {
+				proofRequire(t, s.ready(f.view, f.view.Owner))
+				old := f.view.Clock
+				f.advance(proofWindow - 60*time.Second)
+				_, err := s.probe(context.Background(), f.view, nil, nil)
+				proofReject(t, err, errProofWindow)
+				if name == "before_stop" {
+					f.view.Clock = old
+				}
+			}
+			tip := s.tip
+			at, after := f.view.Clock, f.after()
+			if name == "unknown_owner" {
+				after.Cancelled, after.Teardown = false, false
+				// A later empty view cannot erase the failed ownership check.
+				f.view.Ready = false
+			}
+			seal := f.sign(proofCleanup, s.cleanupBody(at, after))
+			switch name {
+			case "stale_elapsed":
+				f.view.Clock.Elapsed += proofFresh + time.Second
+			case "stale_utc":
+				f.view.Clock.UTC = f.view.Clock.UTC.Add(proofFresh + time.Second)
+			}
+			proofReject(t, s.cleanup(f.view, at, seal, after), want)
+			h, err := s.books.history()
+			proofRequire(t, err)
+			if h.idle() || h.tip != tip || s.step != "stopped" {
+				t.Fatal("unsafe cleanup released the reservation")
+			}
+		})
+	}
 }
 
 func TestPeerAbsentStoppedCleanup(t *testing.T) {
@@ -191,9 +250,12 @@ func TestPeerAbsentStoppedCleanup(t *testing.T) {
 			first, tip := s.first, s.tip
 			proofReject(t, s.finish(f.after()), errProofOrder)
 			f.advance(proofWindow + time.Second)
-			at, after := f.view.Clock.UTC, f.after()
+			at, after := f.view.Clock, f.after()
 			body := s.cleanupBody(at, after)
 			seal := f.sign(proofCleanup, body)
+			changed := at
+			changed.Elapsed--
+			proofReject(t, s.cleanup(f.view, changed, seal, after), errProofBinding)
 			proofReject(t, s.cleanup(f.view, at, f.sign(proofIssue, body), after), errProofSignature)
 			other := body
 			other.HistoryHash = proofHash(nil)

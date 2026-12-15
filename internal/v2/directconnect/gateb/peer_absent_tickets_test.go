@@ -127,6 +127,7 @@ func (r proofRegistry) verify(domain string, signed proofSeal, expected any) err
 }
 
 type proofBefore struct {
+	Controller                            string
 	At                                    proofClock
 	Snapshot                              string
 	Classes                               int
@@ -232,4 +233,5 @@ type proofCleanupBody struct {
 	Policy                                                      proofPolicy
 	Nonce, Attempt, FirstStop, HistoryHash, SignedAt, AfterHash string
 	Owner                                                       proofOwner
+	Elapsed                                                     time.Duration
 }

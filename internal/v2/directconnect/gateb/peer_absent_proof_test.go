@@ -48,6 +48,18 @@ func proofRandomID(t *testing.T) string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
+func newProofBooks(t *testing.T, registry proofRegistry) proofBooks {
+	t.Helper()
+	root := t.TempDir()
+	b := proofBooks{manager: filepath.Join(root, "manager"), lab: filepath.Join(root, "lab"), witness: filepath.Join(root, "witness"), registry: registry}
+	for _, dir := range []string{b.manager, b.lab, b.witness, filepath.Join(root, "coverage")} {
+		proofRequire(t, os.Mkdir(dir, 0700))
+	}
+	proofRequire(t, writeProofSlot(filepath.Join(b.witness, "enrollment.json"), b.enrollment()))
+	proofRequire(t, writeProofSlot(filepath.Join(root, "registry.json"), proofJSON(registry)))
+	return b
+}
+
 func newProof(t *testing.T) *proofFixture {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -78,11 +90,12 @@ func newProof(t *testing.T) *proofFixture {
 			PendingValid: true, ClaimedValid: true, JournalBytes: int64(len(journal)),
 			JournalHash: proofHash(journal), TripHash: proofHash([]byte("clear trip " + role))}
 	}
-	v := proofView{Clock: clock, Trust: proofRegistry{Policy: p, Public: [32]byte(pub), Online: true},
-		Before: proofBefore{clock, proofHash([]byte("synthetic-before")), 10, true, true, true, true, readings},
+	controller := proofRandomID(t)
+	v := proofView{Clock: clock, Controller: controller, Trust: proofRegistry{Policy: p, Public: [32]byte(pub), Online: true},
+		Before: proofBefore{controller, clock, proofHash([]byte("synthetic-before")), 10, true, true, true, true, readings},
 		Host:   1, Outer: 2, LoopbackOnly: true, Inodes: [3]uint64{3, 4, 5},
 		Readings: readings, Controllers: 1, Isolated: true, StopAvailable: true}
-	return &proofFixture{books: proofBooks{t.TempDir(), t.TempDir(), v.Trust}, key: key, view: v, draft: draft,
+	return &proofFixture{books: newProofBooks(t, v.Trust), key: key, view: v, draft: draft,
 		nonce: proofRandomID(t), attempt: proofRandomID(t)}
 }
 
@@ -139,14 +152,45 @@ func (f *proofFixture) after() proofAfter {
 	return proofAfter{f.view.Owner, true, true, true, true, f.view.Readings}
 }
 
+func proofEncodePresence(id string, slot rendezvouswire.Slot) ([]byte, error) {
+	const profile = rendezvouswire.CallerProvidedStreamProfile
+	payload, err := rendezvouswire.PresencePayloadForProfile(profile, id, slot)
+	if err != nil {
+		return nil, err
+	}
+	return rendezvouswire.EncodeForProfile(profile, rendezvouswire.KindPresence, payload)
+}
+
+func proofInitiatorFrame(id string) ([]byte, error) {
+	return proofEncodePresence(id, rendezvouswire.SlotA)
+}
+
 func proofPresence(t *testing.T, id string) []byte {
 	t.Helper()
-	const profile = rendezvouswire.CallerProvidedStreamProfile
-	payload, err := rendezvouswire.PresencePayloadForProfile(profile, id, rendezvouswire.SlotB)
-	proofRequire(t, err)
-	frame, err := rendezvouswire.EncodeForProfile(profile, rendezvouswire.KindPresence, payload)
+	frame, err := proofEncodePresence(id, rendezvouswire.SlotB)
 	proofRequire(t, err)
 	return frame
+}
+
+func TestPeerAbsentWriteBinding(t *testing.T) {
+	id := proofRandomID(t)
+	want, err := proofInitiatorFrame(id)
+	proofRequire(t, err)
+	other, err := proofInitiatorFrame(proofRandomID(t))
+	proofRequire(t, err)
+	for _, raw := range [][]byte{nil, want[:len(want)-1], other, proofPresence(t, id)} {
+		p := &proofStream{expected: want}
+		n, err := p.Write(raw)
+		proofReject(t, err, errProofEvidence)
+		if n != 0 || p.out != 0 {
+			t.Fatal("counted an invalid outbound frame")
+		}
+	}
+	p := &proofStream{expected: want}
+	_, err = p.Write(want)
+	proofRequire(t, err)
+	_, err = p.Write(want)
+	proofReject(t, err, errProofEvidence)
 }
 
 func TestPeerAbsentCarrier(t *testing.T) {
