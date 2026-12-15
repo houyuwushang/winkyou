@@ -1,0 +1,75 @@
+{
+  "authority_schema_revision": "winkyou-gate-c1c-peer-absent/1",
+  "document_kind": "unsigned_preview",
+  "purpose": "peer_absent",
+  "operator": "maintainer",
+  "policy": {
+    "layout": "disposable-endpoints-and-router/1",
+    "scenario": "predictive_apdm_pair",
+    "profile": "predictive_edm/1",
+    "resource_class": "predictive_32/1",
+    "exact_cost_reference": "gate-c/predictive_32/1",
+    "mapping_set_role": null,
+    "containment_authorization": null,
+    "session_liveness_mode": "challenge_v1",
+    "initiator_missed_rounds": 3,
+    "responder_missed_rounds": 3,
+    "absolute_session_ceiling": "2m0s",
+    "endpoint_os": "linux",
+    "topology": "isolated_test_net_pair/1",
+    "allow_global_conntrack_ceiling": false,
+    "allow_host_network_changes": false,
+    "responder_staged": false,
+    "responder_sshd": false,
+    "stop_before_commit": true,
+    "expected_terminal_and_fault_stage": {
+      "terminal": "oob_stream_closed",
+      "stage": "present"
+    }
+  },
+  "limits": {
+    "concurrent_sessions": 1,
+    "pairings": 1,
+    "router_starts": 1,
+    "initiator_runs": 1,
+    "ssh_processes": 1,
+    "responder_runs": 0,
+    "endpoint_udp_sockets": 0,
+    "endpoint_udp_packets": 0,
+    "candidates": 0,
+    "attempt_retries": 0,
+    "credential_window_seconds": 600
+  },
+  "bindings": {
+    "environment_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "policy_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "materials_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "tools_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "exact_sha": "4444444444444444444444444444444444444444",
+    "toolchain": "go1.23.1",
+    "initiator_binary_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "responder_binary_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "router_binary_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+    "initiator_configuration_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+    "responder_configuration_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+    "dependency_and_configuration_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+    "router_dependency_and_configuration_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "hardening": {
+    "drop_privileges": {
+      "status": "not_implemented",
+      "evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "syscall_filesystem_isolation": {
+      "status": "not_implemented",
+      "evidence_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "low_privilege_parser": {
+      "status": "not_implemented",
+      "evidence_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "root_risk_accepted_by_operator": null,
+  "unused_credential_verified": null,
+  "single_invocation_verified": null
+}
