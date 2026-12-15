@@ -31,7 +31,8 @@ func TestFieldC1cPinnedCheckout(t *testing.T) {
 			t.Fatalf("%s must use the reviewed checkout without persisting credentials", name)
 		}
 		for _, step := range steps[1:] {
-			if strings.HasPrefix(step.Uses, "actions/checkout@") {
+			repo, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(step.Uses)), "@")
+			if repo == "actions/checkout" || strings.HasPrefix(repo, "actions/checkout/") {
 				t.Fatalf("extra checkout in %s", name)
 			}
 		}

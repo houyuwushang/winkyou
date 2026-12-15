@@ -232,4 +232,5 @@ type proofCleanupBody struct {
 	Policy                                                      proofPolicy
 	Nonce, Attempt, FirstStop, HistoryHash, SignedAt, AfterHash string
 	Owner                                                       proofOwner
+	Elapsed                                                     time.Duration
 }

@@ -268,7 +268,7 @@ func TestPeerAbsentLedger(t *testing.T) {
 }
 
 func TestPeerAbsentReady(t *testing.T) {
-	for _, name := range []string{"ledger_i", "ledger_r", "pid", "start", "image", "envelope", "host", "missing", "changed_owner", "expired", "revoked"} {
+	for _, name := range []string{"ledger_i", "ledger_r", "pid", "start", "image", "envelope", "host", "missing", "extra_link", "changed_links", "changed_owner", "expired", "revoked"} {
 		t.Run(name, func(t *testing.T) {
 			f := newProof(t)
 			f.issue(t)
@@ -293,9 +293,14 @@ func TestPeerAbsentReady(t *testing.T) {
 				v.Owner.Net = v.Host
 			case "missing":
 				v.Ready = false
-			case "changed_owner", "expired", "revoked":
+			case "extra_link":
+				v.LoopbackOnly = false
+			case "changed_links", "changed_owner", "expired", "revoked":
 				proofRequire(t, s.ready(v, v.Owner))
 				switch name {
+				case "changed_links":
+					v.LoopbackOnly = false
+					want = errProofEvidence
 				case "changed_owner":
 					v.Owner.Start++
 					want = errProofEvidence
