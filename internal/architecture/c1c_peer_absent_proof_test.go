@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// Keep the only real exchange in the offline proof small enough to audit.
+// Keep both presence exchanges small enough to audit.
 // Review new calls individually, including package-local helpers. This
 // source check complements the actual presence and residue tests in gateb.
 func checkPeerAbsentSource(name string, src []byte) error {
@@ -25,6 +25,10 @@ func checkPeerAbsentSource(name string, src []byte) error {
 		return err
 	}
 	const carrier = "peer_absent_carrier_test.go"
+	const ssh = "peer_absent_ssh_linux_test.go"
+	if name == ssh && !strings.HasPrefix(strings.ReplaceAll(string(src), "\r\n", "\n"), "//go:build linux && natlab\n") {
+		return fmt.Errorf("missing isolated Linux build constraint")
+	}
 	for _, imp := range file.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
 		if err != nil || (imp.Name != nil && !(path == "runtime" && imp.Name.Name == "goruntime")) {
@@ -34,8 +38,12 @@ func checkPeerAbsentSource(name string, src []byte) error {
 		case "bytes", "context", "errors", "sync", "time", "winkyou/internal/governor":
 		case "winkyou/internal/v2/directattempt", "winkyou/internal/v2/hardnatbudget",
 			"winkyou/internal/v2/hardnatplan", "winkyou/internal/v2/oobcarrier":
-			if name != carrier {
+			if name != carrier && name != ssh {
 				return fmt.Errorf("carrier capability outside exchange")
+			}
+		case "net/netip", "strings", "winkyou/internal/v2/gatecrequest", "winkyou/internal/v2/sshassembly":
+			if name != ssh {
+				return fmt.Errorf("SSH capability outside isolated test")
 			}
 		case "crypto/ed25519", "crypto/rand", "crypto/sha256", "encoding/base64", "encoding/hex",
 			"encoding/json", "fmt", "io", "os", "path/filepath", "runtime", "testing", "winkyou/internal/v2/rendezvouswire":
@@ -59,13 +67,18 @@ func checkPeerAbsentSource(name string, src []byte) error {
 			}
 		}
 		call, ok := n.(*ast.CallExpr)
-		if !ok || name != carrier {
+		if !ok || (name != carrier && name != ssh) {
 			return true
 		}
 		if _, literal := call.Fun.(*ast.FuncLit); literal {
 			return true
 		}
 		target := ast.Unparen(call.Fun)
+		if typ, ok := target.(*ast.ArrayType); ok && name == ssh && typ.Len == nil {
+			if id, ok := typ.Elt.(*ast.Ident); ok && id.Name == "byte" {
+				return true
+			}
+		}
 		var path string
 		for {
 			sel, ok := target.(*ast.SelectorExpr)
@@ -82,11 +95,42 @@ func checkPeerAbsentSource(name string, src []byte) error {
 		}
 		path = ident.Name + path
 		switch path {
-		case "p.mu.Lock", "p.mu.Unlock", "p.input.Read", "s.mu.Lock", "s.mu.Unlock", "len", "min",
-			"s.active", "s.record", "s.stop", "s.remaining", "context.WithTimeout", "ctx.Err", "cancel",
-			"observeProof", "bytes.NewReader", "hardnatbudget.For", "machine.AcquirePeer", "machine.Snapshot",
-			"peer.AcquireAttempt", "peer.Close", "attempt.Close", "oobcarrier.AdoptHardNAT",
-			"carrier.AwaitPresence", "carrier.Close", "carrier.Witness", "r.classify", "errors.Join", "errors.As", "errors.Is":
+		case "s.mu.Lock", "s.mu.Unlock", "len", "context.WithTimeout", "cancel", "s.reserveProbe", "s.completeProbe",
+			"hardnatbudget.For", "machine.AcquirePeer", "peer.AcquireAttempt", "peer.Close", "attempt.Close",
+			"oobcarrier.AdoptHardNAT", "carrier.AwaitPresence", "carrier.Close", "carrier.Witness", "classifyProof", "errors.Join":
+			seen[path]++
+			return true
+		}
+		if name == ssh {
+			switch path {
+			case "netip.MustParseAddrPort":
+				if len(call.Args) != 1 {
+					err = fmt.Errorf("missing loopback endpoint")
+					return false
+				}
+				lit, ok := call.Args[0].(*ast.BasicLit)
+				if !ok || lit.Value != `"127.0.0.1:40222"` {
+					err = fmt.Errorf("unexpected SSH destination")
+					return false
+				}
+			case "string", "t.Helper", "t.Skip", "t.Fatal", "t.TempDir", "t.Log", "os.Getenv", "os.Geteuid", "os.Readlink",
+				"os.ReadFile", "os.Lstat", "os.IsNotExist", "strings.HasPrefix", "strings.Split", "strings.TrimSpace",
+				"requirePrivateProof", "newProof", "f.ready", "newPrivateTestGovernor", "filepath.Join", "proofRequire",
+				"writeProofSlot", "context.Background", "f.session.sshProbe", "proofReject", "bytes.Equal",
+				"machine.Close", "governor.AcquirePreparedNamespace", "owner.Close", "f.session.finish", "f.after",
+				"observePrivateSSH", "sshassembly.NewLoopbackAuthority", "sshassembly.BindClientConfig",
+				"ctx.Deadline", "time.Until", "sshassembly.OpenClient", "stream.Close", "stream.Witness":
+			default:
+				err = fmt.Errorf("unreviewed isolated SSH call %q", path)
+				return false
+			}
+			seen[path]++
+			return true
+		}
+		switch path {
+		case "p.mu.Lock", "p.mu.Unlock", "p.input.Read", "min",
+			"s.active", "s.record", "s.stop", "s.remaining", "ctx.Err", "observeProof", "bytes.NewReader",
+			"machine.Snapshot", "r.classify", "errors.As", "errors.Is":
 			seen[path]++
 		default:
 			err = fmt.Errorf("unreviewed exchange call %q", path)
@@ -95,6 +139,15 @@ func checkPeerAbsentSource(name string, src []byte) error {
 	})
 	if err != nil {
 		return err
+	}
+	if name == ssh {
+		for _, step := range []string{"netip.MustParseAddrPort", "requirePrivateProof", "sshassembly.NewLoopbackAuthority", "sshassembly.BindClientConfig",
+			"sshassembly.OpenClient", "s.reserveProbe", "observePrivateSSH", "oobcarrier.AdoptHardNAT", "carrier.AwaitPresence",
+			"carrier.Close", "classifyProof", "s.completeProbe"} {
+			if seen[step] != 1 {
+				return fmt.Errorf("expected one %s call site", step)
+			}
+		}
 	}
 	if name == carrier {
 		for _, step := range []string{"observeProof", "machine.AcquirePeer", "peer.AcquireAttempt", "oobcarrier.AdoptHardNAT", "carrier.AwaitPresence", "carrier.Close", "carrier.Witness", "r.classify"} {
@@ -112,7 +165,7 @@ func TestFieldC1cPeerAbsentProofBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var exchange []byte
+	var exchange, linux []byte
 	const name = "peer_absent_carrier_test.go"
 	for _, path := range files {
 		raw, err := os.ReadFile(path)
@@ -124,6 +177,19 @@ func TestFieldC1cPeerAbsentProofBoundary(t *testing.T) {
 		}
 		if filepath.Base(path) == name {
 			exchange = raw
+		}
+		if filepath.Base(path) == "peer_absent_ssh_linux_test.go" {
+			linux = raw
+		}
+	}
+	for _, change := range [][2]string{
+		{"linux && natlab", "linux"}, {"127.0.0.1:40222", "127.0.0.1:40223"},
+		{"sshassembly.OpenClient", "other.OpenClient"}, {"carrier.AwaitPresence", "carrier.Activate"},
+		{"s.reserveProbe", "s.skipClaim"}, {"classifyProof", "accept"},
+	} {
+		mutated := bytes.Replace(linux, []byte(change[0]), []byte(change[1]), 1)
+		if bytes.Equal(linux, mutated) || checkPeerAbsentSource("peer_absent_ssh_linux_test.go", mutated) == nil {
+			t.Errorf("missed SSH mutation %s", change[1])
 		}
 	}
 	if len(exchange) == 0 {

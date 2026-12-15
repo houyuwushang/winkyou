@@ -48,6 +48,7 @@ func (p *proofStream) Close() error {
 type proofObservation struct {
 	Class, Stage           string
 	Received, Sent, Closes int
+	TransportClosed        bool
 	Witness                oobcarrier.Witness
 }
 
@@ -80,7 +81,13 @@ func observeProof(ctx context.Context, machine *governor.Governor, id string, wi
 	}
 	presence := carrier.AwaitPresence(ctx)
 	terminal := carrier.Close()
-	obs = proofObservation{Witness: carrier.Witness(), Received: stream.in, Sent: stream.out, Closes: stream.closes}
+	obs = proofObservation{Witness: carrier.Witness(), Received: stream.in, Sent: stream.out, Closes: stream.closes, TransportClosed: stream.closes == 1}
+	return classifyProof(ctx, machine, obs, presence, terminal)
+}
+
+// Both the memory fixture and the isolated SSH test stop at this boundary.
+// Only observations enter this function. It has no handle to the transport.
+func classifyProof(ctx context.Context, machine *governor.Governor, obs proofObservation, presence, terminal error) (proofObservation, error) {
 	if presence == nil {
 		return obs, errProofPresent
 	}
@@ -95,7 +102,7 @@ func observeProof(ctx context.Context, machine *governor.Governor, id string, wi
 		failure.Class != ClassOOBStreamClosed || failure.Stage != StagePresent ||
 		!errors.Is(terminal, oobcarrier.ErrCarrierTransport) || errors.Is(terminal, oobcarrier.ErrCarrierDrain) ||
 		!w.Closed || !w.Drained || !w.DrainRegistered || w.Deadline || !w.EOF ||
-		w.FramesRead != 0 || w.FramesWritten != 1 || obs.Sent == 0 || obs.Received != 0 || obs.Closes != 1 {
+		w.FramesRead != 0 || w.FramesWritten != 1 || obs.Sent == 0 || obs.Received != 0 || !obs.TransportClosed {
 		return obs, errProofEvidence
 	}
 	return obs, nil
@@ -104,22 +111,36 @@ func observeProof(ctx context.Context, machine *governor.Governor, id string, wi
 func (s *proofSession) probe(ctx context.Context, v proofView, machine *governor.Governor, wire []byte) (proofObservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var empty proofObservation
-	if err := s.active("ready", v, 60*time.Second); err != nil {
-		return empty, err
+	ctx, cancel, err := s.reserveProbe(ctx, v, machine, len(wire))
+	if err != nil {
+		return proofObservation{}, err
 	}
-	if ctx.Err() != nil || !v.Ready || v.Owner != s.owner || v.Readings != s.verified.Readings || machine == nil || len(wire) > 4096 {
-		return empty, s.stop(errProofEvidence)
+	defer cancel()
+	obs, err := observeProof(ctx, machine, s.attempt, wire)
+	return s.completeProbe(ctx, machine, obs, err)
+}
+
+// Caller holds s.mu through reservation, transport drain and readback.
+func (s *proofSession) reserveProbe(ctx context.Context, v proofView, machine *governor.Governor, size int) (context.Context, context.CancelFunc, error) {
+	if err := s.active("ready", v, 60*time.Second); err != nil {
+		return nil, nil, err
+	}
+	if ctx.Err() != nil || !v.Ready || v.Owner != s.owner || v.Readings != s.verified.Readings || machine == nil || size > 4096 {
+		return nil, nil, s.stop(errProofEvidence)
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(55*time.Second, s.remaining(v.Clock)))
-	defer cancel()
 	if err := s.record("probe", v.Owner); err != nil {
-		return empty, err
+		cancel()
+		return nil, nil, err
 	}
 	if ctx.Err() != nil {
-		return empty, s.stop(errProofWindow)
+		cancel()
+		return nil, nil, s.stop(errProofWindow)
 	}
-	obs, err := observeProof(ctx, machine, s.attempt, wire)
+	return ctx, cancel, nil
+}
+
+func (s *proofSession) completeProbe(ctx context.Context, machine *governor.Governor, obs proofObservation, err error) (proofObservation, error) {
 	if err != nil {
 		return obs, s.stop(err)
 	}
