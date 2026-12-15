@@ -92,10 +92,22 @@ func TestPeerAbsentHistoryFaults(t *testing.T) {
 	proofRequire(t, err)
 	for _, name := range []string{"manager_only", "lab_only", "rollback", "partial", "mismatch", "gap", "swapped", "alias", "absent", "forged_transition"} {
 		t.Run(name, func(t *testing.T) {
-			b := proofBooks{t.TempDir(), t.TempDir(), f.view.Trust}
+			b := newProofBooks(t, f.view.Trust)
 			slot := func(root string, n int, raw []byte) {
 				t.Helper()
 				proofRequire(t, writeProofSlot(proofSlot(root, n), raw))
+			}
+			// Preserve a matching count for malformed book mutations. Otherwise
+			// a missing witness alone would hide a broken history validator.
+			if name != "manager_only" && name != "lab_only" && name != "alias" && name != "absent" {
+				mark, err := readProofSlot(proofSlot(f.books.witness, 0))
+				proofRequire(t, err)
+				slot(b.witness, 0, mark)
+			}
+			if name == "swapped" {
+				mark, err := readProofSlot(proofSlot(f.books.witness, 1))
+				proofRequire(t, err)
+				slot(b.witness, 1, mark)
 			}
 			switch name {
 			case "manager_only":

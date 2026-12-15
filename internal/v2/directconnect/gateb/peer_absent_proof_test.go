@@ -48,6 +48,13 @@ func proofRandomID(t *testing.T) string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
+func newProofBooks(t *testing.T, registry proofRegistry) proofBooks {
+	t.Helper()
+	b := proofBooks{manager: t.TempDir(), lab: t.TempDir(), witness: t.TempDir(), registry: registry}
+	proofRequire(t, writeProofSlot(filepath.Join(b.witness, "enrollment.json"), b.enrollment()))
+	return b
+}
+
 func newProof(t *testing.T) *proofFixture {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -82,7 +89,7 @@ func newProof(t *testing.T) *proofFixture {
 		Before: proofBefore{clock, proofHash([]byte("synthetic-before")), 10, true, true, true, true, readings},
 		Host:   1, Outer: 2, LoopbackOnly: true, Inodes: [3]uint64{3, 4, 5},
 		Readings: readings, Controllers: 1, Isolated: true, StopAvailable: true}
-	return &proofFixture{books: proofBooks{t.TempDir(), t.TempDir(), v.Trust}, key: key, view: v, draft: draft,
+	return &proofFixture{books: newProofBooks(t, v.Trust), key: key, view: v, draft: draft,
 		nonce: proofRandomID(t), attempt: proofRandomID(t)}
 }
 

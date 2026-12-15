@@ -10,13 +10,27 @@ import (
 	goruntime "runtime"
 )
 
-// The two roots belong to the management fixture and to the isolated lab
-// fixture. Never run a callback or expose a token between the two fsyncs.
-// An ambiguous slot, including a partial file, blocks all subsequent work.
+// A separate witness keeps a high-water mark outside both restorable books.
+// Only the fixture creator enrolls it. Reopening must never initialize it.
 type proofBooks struct {
-	manager, lab string
+	manager, lab, witness string
 	// The manager pins this separately from the claimant's view.
 	registry proofRegistry
+}
+
+func (b proofBooks) enrollment() []byte {
+	return proofJSON(struct {
+		Domain string
+		Policy proofPolicy
+	}{proofDomain + "/history", b.registry.Policy})
+}
+
+func (b proofBooks) checkpoint(n int, hash string) []byte {
+	return proofJSON(struct {
+		Enrollment string
+		Index      int
+		Tip        string
+	}{proofHash(b.enrollment()), n, hash})
 }
 
 type proofEvent struct {
@@ -90,18 +104,25 @@ func (h proofHistory) idle() bool {
 	return h.next == 0 || h.last.Step == "closed" || h.last.Step == "cleaned"
 }
 
-// Claims are ordered across *all* sessions for this environment. The manager
-// file for the next index is the linearization point even across processes.
+// Claims are ordered across all sessions. Any mismatch is a read-only
+// refusal, even if both books agree on an older, internally valid prefix.
 func (b proofBooks) history() (proofHistory, error) {
 	h := proofHistory{nonces: map[string]bool{}, attempts: map[string]bool{}}
 	first, err := os.Lstat(b.manager)
 	second, other := os.Lstat(b.lab)
-	if err != nil || other != nil || !first.IsDir() || !second.IsDir() || os.SameFile(first, second) {
+	third, witnessErr := os.Lstat(b.witness)
+	if err != nil || other != nil || witnessErr != nil || !first.IsDir() || !second.IsDir() || !third.IsDir() ||
+		os.SameFile(first, second) || os.SameFile(first, third) || os.SameFile(second, third) {
+		return h, errProofHistory
+	}
+	enrolled, err := readProofSlot(filepath.Join(b.witness, "enrollment.json"))
+	if err != nil || !bytes.Equal(enrolled, b.enrollment()) {
 		return h, errProofHistory
 	}
 	m, err := os.ReadDir(b.manager)
 	l, other := os.ReadDir(b.lab)
-	if err != nil || other != nil || len(m) != len(l) || len(m) > 4096 {
+	w, witnessErr := os.ReadDir(b.witness)
+	if err != nil || other != nil || witnessErr != nil || len(m) != len(l) || len(w) != len(m)+1 || len(m) > 4096 {
 		return h, errProofHistory
 	}
 	for i := range m {
@@ -116,6 +137,10 @@ func (b proofBooks) history() (proofHistory, error) {
 		if err != nil || other != nil || !bytes.Equal(a, z) || json.Unmarshal(a, &item) != nil ||
 			!bytes.Equal(a, proofJSON(item)) || item.Hash != proofHash(proofJSON(item.Event)) ||
 			item.Event.Previous != h.tip || !h.allows(item.Event) {
+			return h, errProofHistory
+		}
+		mark, err := readProofSlot(proofSlot(b.witness, i))
+		if err != nil || !bytes.Equal(mark, b.checkpoint(i, item.Hash)) {
 			return h, errProofHistory
 		}
 		h.nonces[item.Event.Nonce] = true
@@ -162,6 +187,11 @@ func (b proofBooks) claim(event proofEvent) (string, error) {
 	}
 	item := proofEntry{event, proofHash(proofJSON(event))}
 	raw := proofJSON(item)
+	// Competing processes must first win the same exclusive witness slot.
+	// An interrupted write can permanently consume the opportunity.
+	if err := writeProofSlot(proofSlot(b.witness, h.next), b.checkpoint(h.next, item.Hash)); err != nil {
+		return "", err
+	}
 	for _, root := range []string{b.manager, b.lab} {
 		if err := writeProofSlot(proofSlot(root, h.next), raw); err != nil {
 			return "", err
