@@ -50,8 +50,13 @@ func proofRandomID(t *testing.T) string {
 
 func newProofBooks(t *testing.T, registry proofRegistry) proofBooks {
 	t.Helper()
-	b := proofBooks{manager: t.TempDir(), lab: t.TempDir(), witness: t.TempDir(), registry: registry}
+	root := t.TempDir()
+	b := proofBooks{manager: filepath.Join(root, "manager"), lab: filepath.Join(root, "lab"), witness: filepath.Join(root, "witness"), registry: registry}
+	for _, dir := range []string{b.manager, b.lab, b.witness} {
+		proofRequire(t, os.Mkdir(dir, 0700))
+	}
 	proofRequire(t, writeProofSlot(filepath.Join(b.witness, "enrollment.json"), b.enrollment()))
+	proofRequire(t, writeProofSlot(filepath.Join(root, "registry.json"), proofJSON(registry)))
 	return b
 }
 
@@ -85,8 +90,9 @@ func newProof(t *testing.T) *proofFixture {
 			PendingValid: true, ClaimedValid: true, JournalBytes: int64(len(journal)),
 			JournalHash: proofHash(journal), TripHash: proofHash([]byte("clear trip " + role))}
 	}
-	v := proofView{Clock: clock, Trust: proofRegistry{Policy: p, Public: [32]byte(pub), Online: true},
-		Before: proofBefore{clock, proofHash([]byte("synthetic-before")), 10, true, true, true, true, readings},
+	controller := proofRandomID(t)
+	v := proofView{Clock: clock, Controller: controller, Trust: proofRegistry{Policy: p, Public: [32]byte(pub), Online: true},
+		Before: proofBefore{controller, clock, proofHash([]byte("synthetic-before")), 10, true, true, true, true, readings},
 		Host:   1, Outer: 2, LoopbackOnly: true, Inodes: [3]uint64{3, 4, 5},
 		Readings: readings, Controllers: 1, Isolated: true, StopAvailable: true}
 	return &proofFixture{books: newProofBooks(t, v.Trust), key: key, view: v, draft: draft,

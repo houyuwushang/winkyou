@@ -34,6 +34,7 @@ func (p *proofStream) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.out += len(b)
+	proofWriteWitness()
 	return len(b), nil
 }
 

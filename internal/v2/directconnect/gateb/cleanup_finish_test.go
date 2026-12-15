@@ -79,6 +79,12 @@ func TestCleanupHonorsPreviouslyDurableFinish(t *testing.T) {
 func newPrivateTestGovernor(t *testing.T, profile governor.Profile) (*governor.Governor, string) {
 	t.Helper()
 	namespace := t.TempDir()
+	preparePrivateTestGovernor(t, namespace)
+	return openPrivateTestGovernor(t, namespace, profile), namespace
+}
+
+func preparePrivateTestGovernor(t *testing.T, namespace string) {
+	t.Helper()
 	// Same synthetic clear-state format used by probeio's real-governor tests;
 	// no canonical namespace or actual machine safety state is touched.
 	record := governor.SafetyTripRecord{SchemaVersion: 1, State: governor.SafetyTripClear,
@@ -98,6 +104,10 @@ func newPrivateTestGovernor(t *testing.T, profile governor.Profile) (*governor.G
 	if err := os.WriteFile(filepath.Join(namespace, "safety-trip.json"), append(append([]byte{'C'}, envelope...), '\n'), 0o600); err != nil {
 		t.Fatal("initialize private test safety state")
 	}
+}
+
+func openPrivateTestGovernor(t *testing.T, namespace string, profile governor.Profile) *governor.Governor {
+	t.Helper()
 	owner, err := governor.AcquirePreparedNamespace(namespace, governor.ScopeMachine, "cleanup-finish-test")
 	if err != nil {
 		t.Fatal("acquire private test owner")
@@ -108,7 +118,7 @@ func newPrivateTestGovernor(t *testing.T, profile governor.Profile) (*governor.G
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = machine.Close() })
-	return machine, namespace
+	return machine
 }
 
 func newCleanupFinishGovernor(t *testing.T) (*governor.Governor, *governor.PeerLease, *governor.AttemptLease) {

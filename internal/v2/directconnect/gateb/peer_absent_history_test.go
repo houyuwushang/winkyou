@@ -16,6 +16,17 @@ type proofBooks struct {
 	manager, lab, witness string
 	// The manager pins this separately from the claimant's view.
 	registry proofRegistry
+	// Zero except in the disposable subprocess. No callback is allowed at
+	// the write boundary. A fault can only interrupt the operation.
+	crashStep, crashPoint string
+}
+
+const proofCrashExit = 83
+
+func (b proofBooks) interrupt(step, point string) {
+	if b.crashStep == step && b.crashPoint == point {
+		os.Exit(proofCrashExit)
+	}
 }
 
 func (b proofBooks) enrollment() []byte {
@@ -69,9 +80,21 @@ func readProofSlot(path string) ([]byte, error) {
 }
 
 func writeProofSlot(path string, raw []byte) error {
+	return writeProofRecord(path, raw, false)
+}
+
+func writeProofRecord(path string, raw []byte, torn bool) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return errProofHistory
+	}
+	if torn {
+		if _, err := f.Write(raw[:1]); err != nil {
+			_ = f.Close()
+			return errProofHistory
+		}
+		// Simulate process death before completing the append or syncing it.
+		os.Exit(proofCrashExit)
 	}
 	_, err = f.Write(raw)
 	if err == nil {
@@ -98,6 +121,7 @@ type proofHistory struct {
 	last             proofEvent
 	next             int
 	nonces, attempts map[string]bool
+	entries          []proofEntry
 }
 
 func (h proofHistory) idle() bool {
@@ -144,6 +168,7 @@ func (b proofBooks) history() (proofHistory, error) {
 			return h, errProofHistory
 		}
 		h.nonces[item.Event.Nonce] = true
+		h.entries = append(h.entries, item)
 		if item.Event.Attempt != "" {
 			h.attempts[item.Event.Attempt] = true
 		}
@@ -185,22 +210,30 @@ func (b proofBooks) claim(event proofEvent) (string, error) {
 	if err != nil || event.Previous != h.tip || !h.allows(event) {
 		return "", errProofHistory
 	}
+	b.interrupt(event.Step, "before")
 	item := proofEntry{event, proofHash(proofJSON(event))}
 	raw := proofJSON(item)
 	// Competing processes must first win the same exclusive witness slot.
 	// An interrupted write can permanently consume the opportunity.
-	if err := writeProofSlot(proofSlot(b.witness, h.next), b.checkpoint(h.next, item.Hash)); err != nil {
-		return "", err
-	}
-	for _, root := range []string{b.manager, b.lab} {
-		if err := writeProofSlot(proofSlot(root, h.next), raw); err != nil {
+	for _, slot := range []struct {
+		name, dir string
+		data      []byte
+	}{
+		{"witness", b.witness, b.checkpoint(h.next, item.Hash)},
+		{"manager", b.manager, raw},
+		{"lab", b.lab, raw},
+	} {
+		torn := b.crashStep == event.Step && b.crashPoint == "torn-"+slot.name
+		if err := writeProofRecord(proofSlot(slot.dir, h.next), slot.data, torn); err != nil {
 			return "", err
 		}
+		b.interrupt(event.Step, slot.name)
 	}
 	// Check the two independent copies before crossing the action boundary.
 	after, err := b.history()
 	if err != nil || after.tip != item.Hash {
 		return "", errProofHistory
 	}
+	b.interrupt(event.Step, "verified")
 	return item.Hash, nil
 }

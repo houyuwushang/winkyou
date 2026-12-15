@@ -10,6 +10,7 @@ import (
 // a file chosen by a ticket, or any kind of general-purpose network handle.
 type proofView struct {
 	Clock                          proofClock
+	Controller                     string
 	Trust                          proofRegistry
 	Before                         proofBefore
 	Manifest                       []byte
@@ -27,6 +28,7 @@ type proofSession struct {
 	books                     proofBooks
 	trust                     proofRegistry
 	nonce, attempt, tip, step string
+	controller                string
 	last, start               proofClock
 	host, outer               uint64
 	pairedAt, expiry          time.Time
@@ -76,7 +78,7 @@ func (s *proofSession) active(step string, v proofView, reserve time.Duration) e
 	if s.first != nil || s.step != step {
 		return errProofOrder
 	}
-	if v.Trust != s.trust || !v.Isolated || !v.StopAvailable || v.Controllers != 1 {
+	if v.Trust != s.trust || v.Controller != s.controller || !v.Isolated || !v.StopAvailable || v.Controllers != 1 {
 		return s.stop(errProofScope)
 	}
 	if !v.Clock.validAfter(s.last) {
@@ -86,7 +88,7 @@ func (s *proofSession) active(step string, v proofView, reserve time.Duration) e
 		if s.remaining(v.Clock) <= reserve {
 			return s.stop(errProofWindow)
 		}
-		if !s.sameResources(v) {
+		if v.Before != s.before || !s.sameResources(v) {
 			return s.stop(errProofBinding)
 		}
 	}
@@ -98,7 +100,7 @@ func beginProof(b proofBooks, v proofView, draft []byte, nonce string, signed ti
 	p, base := v.Trust.Policy, v.Before
 	if v.Trust != b.registry || !proofID(nonce) || p.DraftHash != proofHash(draft) || !base.Clean || !base.Exclusive || !base.StopReady ||
 		!base.Isolated || base.Classes != 10 || !proofDigest(base.Snapshot) || v.Controllers != 1 || !v.Isolated || !v.StopAvailable ||
-		v.Pairings != 0 || v.Owner != (proofOwner{}) || v.Ready {
+		v.Pairings != 0 || v.Owner != (proofOwner{}) || v.Ready || !proofID(v.Controller) || base.Controller != v.Controller {
 		return nil, errProofScope
 	}
 	if !proofClear(v.Readings) || v.Readings != base.Readings {
@@ -117,7 +119,7 @@ func beginProof(b proofBooks, v proofView, draft []byte, nonce string, signed ti
 	if err != nil || !h.idle() || h.nonces[nonce] {
 		return nil, errProofHistory
 	}
-	s := &proofSession{books: b, trust: b.registry, nonce: nonce, tip: h.tip, last: v.Clock, start: v.Clock, before: base, preparation: frozen}
+	s := &proofSession{books: b, trust: b.registry, controller: v.Controller, nonce: nonce, tip: h.tip, last: v.Clock, start: v.Clock, before: base, preparation: frozen}
 	if err := s.record("prepared", frozen); err != nil {
 		return nil, err
 	}
@@ -181,18 +183,22 @@ func (s *proofSession) issue(v proofView, candidate []byte, signed time.Time, b 
 	if err := s.trust.verify(proofIssue, b, expected); err != nil {
 		return s.stop(err)
 	}
-	// The seal covers hashes of A/C/V. No signature includes its own hash.
-	e := proofHash(proofJSON(struct {
-		A proofSeal
-		C proofCandidate
-		V proofVerification
-		B proofSeal
-	}{s.preparation, s.candidate, verified, b}))
+	e := proofEnvelope(s.preparation, s.candidate, verified, b)
 	if err := s.record("issued", e); err != nil {
 		return err
 	}
 	s.envelope, s.verified = e, verified
 	return nil
+}
+
+// The seal covers hashes of A/C/V. No signature includes its own hash.
+func proofEnvelope(a proofSeal, candidate proofCandidate, verified proofVerification, b proofSeal) string {
+	return proofHash(proofJSON(struct {
+		A proofSeal
+		C proofCandidate
+		V proofVerification
+		B proofSeal
+	}{a, candidate, verified, b}))
 }
 
 func (s *proofSession) ready(v proofView, observed proofOwner) error {
@@ -215,7 +221,7 @@ func (s *proofSession) ready(v proofView, observed proofOwner) error {
 		return s.stop(errProofScope)
 	}
 	s.owner = observed
-	return s.record("ready", observed)
+	return s.record("ready", proofReadyIdentity(v))
 }
 
 type proofAfter struct {
@@ -253,7 +259,7 @@ func (s *proofSession) cleanup(v proofView, at time.Time, seal proofSeal, after 
 		at.Nanosecond() != 0 || v.Clock.UTC.Sub(at) > proofFresh {
 		return errProofWindow
 	}
-	if v.Owner != s.owner || after.Owner != s.owner || !after.Empty || !after.BaselineEqual ||
+	if v.Controller != s.controller || v.Owner != s.owner || after.Owner != s.owner || !after.Empty || !after.BaselineEqual ||
 		!v.Isolated || v.Controllers != 1 || s.attempt == "" || !s.sameResources(v) ||
 		after.Readings != s.before.Readings || v.Readings != after.Readings ||
 		(s.owner != (proofOwner{}) && (!after.Cancelled || !after.Teardown)) {
