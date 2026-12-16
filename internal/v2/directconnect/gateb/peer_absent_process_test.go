@@ -60,11 +60,18 @@ const proofFrameMarker = "PROOF_MEMORY_FRAME"
 // Only the isolated child sets this flag, before any memory writer exists.
 // The parent counts actual Write calls even if the child never returns.
 var proofFrameTrace, proofExitAtFrame bool
+var proofHoldFrame bool
 
 func proofWriteWitness() {
 	if proofFrameTrace {
 		fmt.Fprintln(os.Stderr, proofFrameMarker)
 		if proofExitAtFrame {
+			if proofHoldFrame {
+				var ack [1]byte
+				if _, err := io.ReadFull(os.Stdin, ack[:]); err != nil || ack[0] != 'X' {
+					os.Exit(proofCrashExit + 1)
+				}
+			}
 			os.Exit(proofCrashExit)
 		}
 	}
@@ -130,13 +137,7 @@ func TestPeerAbsentProcessHelper(t *testing.T) {
 		return
 	}
 	proofRequire(t, err)
-	v.Pairings = 1
-	v.Manifest = proofJSON(proofManifest{in.Attempt, proofStamp(v.Clock.UTC.Add(proofWindow))})
-	proofRequire(t, s.pair(v))
-	proofRequire(t, s.issue(v, proofJSON(s.candidate), v.Clock.UTC, in.B))
-	v.Owner = in.Loss.View.Owner
-	v.Ready = true
-	proofRequire(t, s.ready(v, v.Owner))
+	v = readyProofChild(t, s, in)
 	dir, err := filepath.Abs("governor")
 	proofRequire(t, err)
 	machine := openPrivateTestGovernor(t, dir, governor.ProfilePhase1ManualTraversal)
@@ -147,6 +148,19 @@ func TestPeerAbsentProcessHelper(t *testing.T) {
 	}
 	proofRequire(t, s.finish(in.Loss.After))
 	fmt.Fprintln(os.Stderr, "RESULT closed")
+}
+
+func readyProofChild(t *testing.T, s *proofSession, in proofProcessInput) proofView {
+	t.Helper()
+	v := in.Initial
+	v.Pairings = 1
+	v.Manifest = proofJSON(proofManifest{in.Attempt, proofStamp(v.Clock.UTC.Add(proofWindow))})
+	proofRequire(t, s.pair(v))
+	proofRequire(t, s.issue(v, proofJSON(s.candidate), v.Clock.UTC, in.B))
+	v.Owner = in.Loss.View.Owner
+	v.Ready = true
+	proofRequire(t, s.ready(v, v.Owner))
+	return v
 }
 
 type proofChildResult struct {

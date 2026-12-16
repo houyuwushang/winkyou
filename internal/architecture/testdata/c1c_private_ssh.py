@@ -1,5 +1,6 @@
-"""Observe one test-only OpenSSH child in a fresh Linux loopback namespace."""
+"""Observe test controllers and one SSH refusal in a private Linux namespace."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -133,6 +134,130 @@ def self_test():
         else:
             raise RuntimeError("mutation accepted")
     print("C1C_COUNTER_TEST mutations_rejected=" + str(len(cases)))
+    pin = "0" * 64
+    records = [pin]
+    for index in range(9):
+        records.append(json.dumps(dict(Enrollment=pin, Index=index, Previous=str(index) * 64 if index else "",
+                                       Next=str(index + 1) * 64), separators=(",", ":")))
+    valid = ("\n".join(records) + "\n").encode("ascii")
+    check_chain(valid)
+    changed = [valid[:-1], valid + b"\n", valid.replace(b'"Index":1', b'"Index":2', 1),
+               valid.replace(b'"Index":1', b'"Index":1,"Index":1', 1),
+               valid.replace(b'"Previous":"1', b'"Previous":"2', 1),
+               valid.replace(b'"Enrollment":"0', b'"Enrollment":"1', 1)]
+    for data in changed:
+        try:
+            check_chain(data)
+        except RuntimeError:
+            continue
+        raise RuntimeError("checkpoint mutation accepted")
+    print("C1C_CHECKPOINT_TEST mutations_rejected=" + str(len(changed)))
+    absent = 'connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)'
+    verify_handoff_io([])
+    verify_handoff_io([absent, absent.replace("/var/run/", "/run/")])
+    prohibited = [[opened], ["socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP) = 4"],
+                  ["socket(AF_PACKET, SOCK_RAW, 0) = 4"], [connect], ["listen(3, 1) = 0"],
+                  [absent.split(" = ")[0] + " = 0"], [absent.replace("ENOENT", "ECONNREFUSED")],
+                  [absent.replace("nscd/socket", "unexpected")], ["connect(3, NULL, 0) = -1 EINVAL"],
+                  [absent] * 9, [absent, connect]]
+    for calls in prohibited:
+        try:
+            verify_handoff_io(calls)
+        except RuntimeError as err:
+            require(str(err) == "handoff socket", "wrong socket rejection")
+        else:
+            raise RuntimeError("socket mutation accepted")
+    print("C1C_HANDOFF_IO_TEST mutations_rejected=" + str(len(prohibited)))
+
+
+def check_chain(raw):
+    require(len(raw) <= 4096 and raw.endswith(b"\n"), "checkpoint size")
+    records = raw[:-1].decode("ascii").split("\n")
+    require(len(records) == 10 and re.fullmatch("[0-9a-f]{64}", records[0]), "checkpoint enrollment")
+    previous = ""
+    for i, line in enumerate(records[1:]):
+        item = json.loads(line)
+        require(isinstance(item, dict) and set(item) == {"Enrollment", "Index", "Previous", "Next"} and
+                json.dumps(item, separators=(",", ":")) == line and type(item["Index"]) is int and
+                item["Index"] == i and item["Enrollment"] == records[0] and
+                item["Previous"] == previous and re.fullmatch("[0-9a-f]{64}", item["Next"]), "checkpoint link")
+        previous = item["Next"]
+
+
+def handoff_io_counts(calls):
+    # NSS can look for a missing local cache during account resolution.
+    # No successful connection, unknown address or other path is allowed.
+    counts = dict(ip_or_packet=0, nscd_missing=0, unix_other=0, other_connect=0, listen=0)
+    for line in calls:
+        if line.startswith(("socket(AF_INET", "socket(AF_PACKET")):
+            counts["ip_or_packet"] += 1
+        elif line.startswith("listen("):
+            counts["listen"] += 1
+        elif line.startswith("connect("):
+            if re.fullmatch(r'connect\(\d+, \{sa_family=AF_UNIX, sun_path="/(?:var/)?run/nscd/socket"\}, \d+\)'
+                            r'\s*=\s*-1 ENOENT \(No such file or directory\)', line):
+                counts["nscd_missing"] += 1
+            elif "sa_family=AF_UNIX" in line:
+                counts["unix_other"] += 1
+            else:
+                counts["other_connect"] += 1
+    return counts
+
+
+def verify_handoff_io(calls):
+    counts = handoff_io_counts(calls)
+    require(counts.pop("nscd_missing") <= 8 and not any(counts.values()), "handoff socket")
+
+
+def handoff(uid, gid, env):
+    # Only the manager inherits the already-open file. Process-local
+    # restore fixtures live on a different filesystem under the test UID.
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as private, tempfile.TemporaryDirectory(dir="/dev/shm") as local:
+        root = Path(private)
+        require(root.stat().st_uid == 0 and root.stat().st_mode & 0o777 == 0o700, "observer owner")
+        os.chown(local, uid, gid)
+        path = root / "checks"
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags, 0o600), "a+b") as store:
+            before = os.fstat(store.fileno())
+            require(before.st_uid == 0 and before.st_mode & 0o777 == 0o600 and
+                    before.st_dev != os.stat(local).st_dev, "checkpoint separation")
+            result = subprocess.run([
+                "/usr/bin/strace", "-ff", "-qq", "-s", "256", "-e", "trace=execve,execveat,socket,connect,listen",
+                "-o", str(root / "trace"),
+                "/usr/bin/setpriv", "--reuid", str(uid), "--regid", str(gid), "--clear-groups",
+                "--no-new-privs", "--bounding-set=-all",
+                "./proof.test", "-test.run", "^TestPeerAbsentLinuxControllerHandoff$", "-test.v",
+                "-test.count=1", "-test.timeout=40s"], stdin=store, env=dict(env, TMPDIR=local), umask=0o077,
+                timeout=50, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if result.returncode:
+                print("C1C_HANDOFF_FAILED exit", result.returncode, "test_lines",
+                      re.findall(r"peer_absent_(\w+)_test\.go:(\d+):", result.stdout), flush=True)
+            require(result.returncode == 0 and "--- SKIP:" not in result.stdout, "handoff exit")
+            require(os.path.samestat(before, path.lstat()) and path.stat().st_nlink == 1, "checkpoint identity")
+            raw = os.pread(store.fileno(), 4097, 0)
+            check_chain(raw)
+            lines = [s[s.index("C1C_HANDOFF"):] for s in result.stdout.splitlines() if "C1C_HANDOFF" in s]
+            require(lines == [
+                "C1C_HANDOFF active_frames=1 live_takeover=denied original_reaped=true",
+                "C1C_HANDOFF local_rollback=denied missing_exit=denied stale_release=denied recovery_frames=0 checkpoints=9 terminal=cleaned",
+                "C1C_HANDOFF_DIGEST " + hashlib.sha256(raw).hexdigest(),
+            ], "handoff witness")
+        calls = []
+        for trace in root.glob("trace.*"):
+            require(trace.stat().st_uid == 0 and trace.stat().st_mode & 0o077 == 0, "trace owner")
+            calls.extend(trace.read_text(encoding="utf-8", errors="replace").splitlines())
+        executed = [s for s in calls if s.startswith(("execve(", "execveat("))]
+        require(len(executed) == 8 and all(re.search(r"=\s*0$", s) for s in executed) and
+                sum(s.startswith('execve("/usr/bin/setpriv",') for s in executed) == 1 and
+                sum(s.startswith('execve("./proof.test",') for s in executed) == 1 and
+                sum(s.startswith(f'execve("{Path("proof.test").resolve()}",') for s in executed) == 6, "handoff children")
+        observed = counters()
+        print("C1C_HANDOFF_IO", handoff_io_counts(calls), "egress", observed, flush=True)
+        verify_handoff_io(calls)
+        require(observed == dict(syn=0, reset=0, udp=0, other=0), "handoff egress")
+        require([p.name for p in Path("/proc").iterdir() if p.name.isdigit()] == ["1"], "handoff residue")
+        print(*lines[:2], "C1C_HANDOFF controllers=6 independent_fs=true residual_processes=0", sep="\n", flush=True)
 
 
 def run():
@@ -162,6 +287,7 @@ def run():
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                "WINKYOU_C1C_PRIVATE_SSH_PROOF": "1", "WINKYOU_C1C_PARENT_NET": parent,
                "GORACE": "halt_on_error=1"}
+        handoff(uid, gid, env)
         result = subprocess.run([
             "/usr/bin/strace", "-ff", "-qq", "-s", "80",
             "-e", "trace=execve,execveat,socket,connect,getsockopt,listen,close", "-o", str(root / "trace"),
