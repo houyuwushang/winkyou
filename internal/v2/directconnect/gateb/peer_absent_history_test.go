@@ -17,6 +17,8 @@ type proofBooks struct {
 	manager, lab, witness string
 	// The manager pins this separately from the claimant's view.
 	registry proofRegistry
+	// Only the supervised controller uses a separately held checkpoint.
+	online bool
 	// Zero except in the disposable subprocess. No callback is allowed at
 	// the write boundary. A fault can only interrupt the operation.
 	crashStep, crashPoint string
@@ -208,6 +210,9 @@ func (b proofBooks) history() (proofHistory, error) {
 		}
 		h.last, h.tip, h.next = item.Event, item.Hash, i+1
 	}
+	if b.online && !b.compareTip(h, "") {
+		return h, errProofHistory
+	}
 	return h, nil
 }
 
@@ -246,6 +251,9 @@ func (b proofBooks) claim(event proofEvent) (string, error) {
 	}
 	b.interrupt(event.Step, "before")
 	item := proofEntry{event, proofHash(proofJSON(event))}
+	if b.online && !b.compareTip(h, item.Hash) {
+		return "", errProofHistory
+	}
 	raw := proofJSON(item)
 	if b.contender != 0 {
 		if err := b.awaitContenders(h, item); err != nil {

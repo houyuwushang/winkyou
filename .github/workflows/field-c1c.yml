@@ -33,7 +33,7 @@ jobs:
           python3 -I -B internal/architecture/testdata/c1c_private_ssh.py --self-test
           go test -race -count=1 -run '^TestPeerAbsent' ./internal/v2/directconnect/gateb
           go test -race -tags=natlab -c -o "$RUNNER_TEMP/proof.test" ./internal/v2/directconnect/gateb
-      - name: Verify a single SSH refusal and count all egress
+      - name: Verify controller handoff, independent checkpoints and one SSH refusal
         timeout-minutes: 2
         env:
           PROOF_RUNNER: ${{ runner.environment }}

@@ -28,7 +28,7 @@ func checkPeerAbsentSource(name string, src []byte) error {
 	}
 	const carrier = "peer_absent_carrier_test.go"
 	const ssh = "peer_absent_ssh_linux_test.go"
-	if name == ssh && !strings.HasPrefix(strings.ReplaceAll(string(src), "\r\n", "\n"), "//go:build linux && natlab\n") {
+	if (name == ssh || name == "peer_absent_handoff_linux_test.go") && !strings.HasPrefix(string(src), "//go:build linux && natlab\n") {
 		return fmt.Errorf("missing isolated Linux build constraint")
 	}
 	for _, imp := range file.Imports {
@@ -37,9 +37,9 @@ func checkPeerAbsentSource(name string, src []byte) error {
 			return fmt.Errorf("unexpected import alias")
 		}
 		switch path {
-		case "os/exec":
-			if name != proofProcessFile {
-				return fmt.Errorf("subprocess outside crash test")
+		case "bufio", "os/exec":
+			if name != proofControllerFile && (name != proofProcessFile || path != "os/exec") {
+				return fmt.Errorf("unexpected subprocess dependency")
 			}
 		case "bytes", "context", "errors", "sync", "time", "winkyou/internal/governor":
 		case "winkyou/internal/v2/directattempt", "winkyou/internal/v2/hardnatbudget",
@@ -166,6 +166,9 @@ func checkPeerAbsentSource(name string, src []byte) error {
 	}
 	if name == proofProcessFile {
 		return checkProofProcess(positions, file, src)
+	}
+	if name == proofControllerFile {
+		return checkProofController(positions, file, src)
 	}
 	if name == proofRecoveryFile && (seen["b.registry.verify"] != 1 || seen["b.claim"] != 2 || seen["inspectLostProof"] != 1) {
 		return fmt.Errorf("lost recovery confirmation or stop sequence")
