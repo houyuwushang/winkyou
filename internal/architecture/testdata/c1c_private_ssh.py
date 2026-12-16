@@ -152,6 +152,22 @@ def self_test():
             continue
         raise RuntimeError("checkpoint mutation accepted")
     print("C1C_CHECKPOINT_TEST mutations_rejected=" + str(len(changed)))
+    absent = 'connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)'
+    verify_handoff_io([])
+    verify_handoff_io([absent, absent.replace("/var/run/", "/run/")])
+    prohibited = [[opened], ["socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP) = 4"],
+                  ["socket(AF_PACKET, SOCK_RAW, 0) = 4"], [connect], ["listen(3, 1) = 0"],
+                  [absent.split(" = ")[0] + " = 0"], [absent.replace("ENOENT", "ECONNREFUSED")],
+                  [absent.replace("nscd/socket", "unexpected")], ["connect(3, NULL, 0) = -1 EINVAL"],
+                  [absent] * 9, [absent, connect]]
+    for calls in prohibited:
+        try:
+            verify_handoff_io(calls)
+        except RuntimeError as err:
+            require(str(err) == "handoff socket", "wrong socket rejection")
+        else:
+            raise RuntimeError("socket mutation accepted")
+    print("C1C_HANDOFF_IO_TEST mutations_rejected=" + str(len(prohibited)))
 
 
 def check_chain(raw):
@@ -166,6 +182,31 @@ def check_chain(raw):
                 item["Index"] == i and item["Enrollment"] == records[0] and
                 item["Previous"] == previous and re.fullmatch("[0-9a-f]{64}", item["Next"]), "checkpoint link")
         previous = item["Next"]
+
+
+def handoff_io_counts(calls):
+    # NSS can look for a missing local cache during account resolution.
+    # No successful connection, unknown address or other path is allowed.
+    counts = dict(ip_or_packet=0, nscd_missing=0, unix_other=0, other_connect=0, listen=0)
+    for line in calls:
+        if line.startswith(("socket(AF_INET", "socket(AF_PACKET")):
+            counts["ip_or_packet"] += 1
+        elif line.startswith("listen("):
+            counts["listen"] += 1
+        elif line.startswith("connect("):
+            if re.fullmatch(r'connect\(\d+, \{sa_family=AF_UNIX, sun_path="/(?:var/)?run/nscd/socket"\}, \d+\)'
+                            r'\s*=\s*-1 ENOENT \(No such file or directory\)', line):
+                counts["nscd_missing"] += 1
+            elif "sa_family=AF_UNIX" in line:
+                counts["unix_other"] += 1
+            else:
+                counts["other_connect"] += 1
+    return counts
+
+
+def verify_handoff_io(calls):
+    counts = handoff_io_counts(calls)
+    require(counts.pop("nscd_missing") <= 8 and not any(counts.values()), "handoff socket")
 
 
 def handoff(uid, gid, env):
@@ -211,9 +252,10 @@ def handoff(uid, gid, env):
                 sum(s.startswith('execve("/usr/bin/setpriv",') for s in executed) == 1 and
                 sum(s.startswith('execve("./proof.test",') for s in executed) == 1 and
                 sum(s.startswith(f'execve("{Path("proof.test").resolve()}",') for s in executed) == 6, "handoff children")
-        require(not any(s.startswith(("socket(AF_INET", "socket(AF_PACKET", "connect(", "listen(")) for s in calls),
-                "handoff socket")
-        require(counters() == dict(syn=0, reset=0, udp=0, other=0), "handoff egress")
+        observed = counters()
+        print("C1C_HANDOFF_IO", handoff_io_counts(calls), "egress", observed, flush=True)
+        verify_handoff_io(calls)
+        require(observed == dict(syn=0, reset=0, udp=0, other=0), "handoff egress")
         require([p.name for p in Path("/proc").iterdir() if p.name.isdigit()] == ["1"], "handoff residue")
         print(*lines[:2], "C1C_HANDOFF controllers=6 independent_fs=true residual_processes=0", sep="\n", flush=True)
 
